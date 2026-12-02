@@ -36,7 +36,7 @@ private final class AccountSession {
 final class AccountReader {
     var retentionDays = 0
     var archiveFactory: ((String) -> MessageArchive)?
-    var onRestore: ((MessageArchive, MessageArchiveSnapshot) -> Void)?
+    var onRestore: ((MessageArchive, MessageArchiveSnapshot, Date, Int) -> Void)?
     var onCheckpoint: ((String, Date) -> Void)?
     var onArchiveError: (() -> Void)?
     var onMessage: ((FeishuMessage) -> Void)?
@@ -108,10 +108,10 @@ final class AccountReader {
                 var snapshot: MessageArchiveSnapshot?
                 if let archive = self.archiveFactory?(id) {
                     do {
-                        try MessageArchive.expireAll(root: archive.file.deletingLastPathComponent(), days: self.retentionDays, now: now)
-                        let restored = try archive.load(days: self.retentionDays, now: now)
+                        let days = self.retentionDays
+                        let restored = try archive.load(days: days, now: now)
                         snapshot = restored
-                        self.post(token) { self.onRestore?(archive, restored) }
+                        self.post(token) { self.onRestore?(archive, restored, now, days) }
                     } catch { self.post(token) { self.onArchiveError?() } }
                 }
                 let session = AccountSession(token: token, ownID: id, started: snapshot?.startedAt ?? now)
@@ -382,19 +382,21 @@ final class AccountReader {
                 guard let isRead = readStates[id] else { continue }
                 let created = accountMessageDate(message["create_time"])
                 if let created, created < session.started { continue }
+                let item = isRead ? nil : FeishuMessage(raw: message, chatID: chat.id, chatName: chat.name,
+                                                         chatKind: chat.kind, ownID: session.ownID)
                 session.lock.lock()
-                let isNew = session.seen[chat.id]?[id] == nil
-                if isNew { session.seen[chat.id, default: [:]][id] = created ?? end }
-                session.lock.unlock()
-                guard isNew, !isRead else { continue }
-                let sender = message["sender"] as? [String: Any] ?? [:]
-                guard sender["id"] as? String != session.ownID else { continue }
-                let item = FeishuMessage(raw: message, chatID: chat.id, chatName: chat.name,
-                                         chatKind: chat.kind, ownID: session.ownID)
-                post(session.token) {
-                    guard self.allowed(chat) else { return }
-                    self.onMessage?(item)
+                if session.seen[chat.id]?[id] == nil {
+                    session.seen[chat.id, default: [:]][id] = created ?? end
+                    // A concurrent reader may advance the checkpoint when it sees
+                    // this ID. Queue its message first while the same lock is held.
+                    if let item {
+                        post(session.token) {
+                            guard self.allowed(chat) else { return }
+                            self.onMessage?(item)
+                        }
+                    }
                 }
+                session.lock.unlock()
             }
             if ids.contains(where: { readStates[$0] == nil }) {
                 throw AccountFailure(detail: "部分消息未读状态待确认，保留进度重试")

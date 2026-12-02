@@ -1,4 +1,10 @@
-# 一切在岛 0.12.21 build115
+# 一切在岛 0.12.25 build119 候选
+
+build119 增加差分更新，飞书接收进度变化时只写该账号的小文件。旧格式的消息、待播状态及进度可恢复。见[实测记录](../../docs/build119-verification.html)。
+
+build118 候选只将 Codex 主对话当前轮次的完成作为结束提醒，排除内部子任务，并在继续运行时撤销候选、排队或已经显示的旧完成提醒。800 项 Agent 检查、514 项产品检查和 48 项冲屏断言通过；已安装到本人 Mac，尚未发布新下载。见 [本轮记录](../../docs/agent-status-alerts.md)。
+
+保留 build117 的顶部导航、小锁、设置及共用按钮点击修复。桌面弹幕鼠标移入停留、移开继续，左上角 × 按下一次即关闭当前一条。冲屏使用 52pt 高、20pt 字号的动作按钮，并按实际播放到期时间显示剩余秒数；窄屏休息动作竖排。关闭不影响岛内消息与飞书已读状态，见 [交互记录](../../docs/build117-interactions.md)。
 
 build115 修复后台消息补读的临时对象积累，保留 build111 功能。经维护者明确批准替换中台 build114，不宣称包含 build112–114 的独立改动。
 
@@ -28,13 +34,18 @@ bash scripts/build.sh
 ## 检查与打包
 
 ```sh
-# 后台补读内存回归：仅使用合成 CLI，不连接飞书
+# 交互检查与离屏渲染：仅使用合成数据，不连接飞书
+swift run --disable-sandbox --sdk "$ISLAND_SDK" -j 2 AgentChecks --skin-preview
+swift run --disable-sandbox --sdk "$ISLAND_SDK" -j 2 UnifiedProductChecks --skin-preview --button-interactions-only
+swift run --disable-sandbox --sdk "$ISLAND_SDK" -j 2 UnifiedProductChecks --skin-preview --screen-controls-only
+# 后台补读内存回归：仅使用合成 CLI
 bash scripts/check-account-memory.sh
 swift run --disable-sandbox --sdk "$ISLAND_SDK" -j 2 UnifiedProductChecks --skin-preview
 swift run --disable-sandbox --sdk "$ISLAND_SDK" -j 2 FusionChecks --skin-preview
 node --test AuthService/*.test.cjs
 python3 Tests/package-pilot-test.py
 # 打包工具需 ds_store==1.3.1、mac_alias==2.2.2（建议在独立 venv 中安装）
+# 在项目打包环境中使用 scripts/dmg-layout/requirements.txt 指定的依赖版本。
 python3 scripts/package-pilot.py dist/一切在岛.app --output releases
 # 网站发布准备：包内容、SHA、版本与内置说明必须一致；不上传个人数据
 python3 scripts/package-download-site.py /path/to/audited.dmg .build/site-release
@@ -70,6 +81,8 @@ build91 修复设置侧栏的残留蓝色焦点框，保留键盘整行焦点提
 
 安装包内置 Sparkle 2.10.1，默认每 4 小时检查 GitHub Release；用户点击后才下载、安装、重启。更新包和更新说明均验证 Ed25519 签名。密钥只存在发布者 Mac 的钥匙串 `feishu-island-release`；不要导出或上传。build91 及以前需要先手动安装一次新版本。
 
+准备更新时，脚本读取最近一个公开的稳定 Mac 版本，核验旧更新源和完整包的签名。生成的更新源同时列出新全包与适用的差分包。首次发布、差分体积不合适或用户版本不匹配时走全包。发布前可用临时密钥和合成安装包验证完整流程。
+
 上传源码不会产生可安装更新。每次完成检查、提高 Info.plist 的 build 号后，先打包，再用正式脚本准备和发布。必须保留现有公钥，并把签名 feed 和 DMG 放入同一个非预览 Release；发布过程先上传草稿的全部资源，再将该版本设为 latest。
 
 ```sh
@@ -78,11 +91,18 @@ python3 scripts/release-github-update.py --manifest /path/to/package-manifest.js
 python3 scripts/release-github-update.py --prepared /new/local/release-folder/prepared.json --publish
 ```
 
+本地验证用以下命令。仓库应包含 build118 开发提交（完整克隆默认具备），用作写盘对照。通过环境变量 `ISLAND_SCRATCH_PATH` 可指定已构建的 Sparkle 工具所在 SwiftPM 缓存。
+
+```sh
+python3 Tests/release-delta-test.py
+bash scripts/check-message-archive.sh --benchmark
+```
+
 固定 feed：https://github.com/zaizhi-1112/feishu-island/releases/latest/download/appcast.xml 。GitHub 的开发分支同步与 main 合并仍是不同操作。本脚本不合并 main，也不修改公司网站。
 
 ## 消息保留
 
-默认 7 天，可选 1/3/7/14/30 天或仅本次使用，默认每天 03:00 清理过期内容；启动时补做过期清理。私有目录 `~/Library/Application Support/FeishuIsland/MessageHistory` 按验证后的账号 hash 隔离，目录 0700、文件 0600。只保留本人消息、阅读状态、待播集合与会话读取进度，不存凭据，不写正文日志、不上传。首次升级补读最近 24 小时仍未读的消息，无法恢复旧版已丢失且已读的历史。原有免打扰、提醒和飞书只读边界继续生效。
+默认 7 天，可选 1/3/7/14/30 天或仅本次使用，默认每天 03:00 清理过期内容；启动时补做过期清理。私有目录 `~/Library/Application Support/FeishuIsland/MessageHistory` 按验证后的账号 hash 隔离，目录 0700、文件 0600。只保留本人消息、阅读状态、待播集合与会话读取进度，不存凭据，不写正文日志、不上传。旧格式迁移、消息或提醒状态变动，以及按期清理时会保存完整历史。单独的进度文件按账号及历史版本匹配；文件缺失或损坏时会回到最后一份完整存档的进度重新检查。首次启用保留且没有历史时补读最近 24 小时仍未读的消息，无法恢复旧版已丢失且已读的历史。原有免打扰、提醒和飞书只读边界继续生效。
 
 ## build97 首次使用与提醒
 
