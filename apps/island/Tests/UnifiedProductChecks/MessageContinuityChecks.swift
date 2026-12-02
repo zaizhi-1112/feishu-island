@@ -3,7 +3,7 @@ import Carbon
 import NookApp
 @testable import IslandShell
 
-@MainActor func runMessageContinuityChecks(check: (Bool, String) -> Void) throws {
+@MainActor func runMessageContinuityChecks(check: (Bool, String) -> Void) async throws {
     func message(_ id: String, _ text: String, age: TimeInterval = 0) throws -> FeishuMessage {
         let data = try JSONSerialization.data(withJSONObject: ["text": text])
         return FeishuMessage(raw: ["message_id": id, "create_time": String(Int(Date().addingTimeInterval(-age).timeIntervalSince1970 * 1000)), "msg_type": "text", "body": ["content": String(decoding: data, as: UTF8.self)]], chatID: "oc_synthetic", chatName: "合成会话", chatKind: "p2p", ownID: "ou_synthetic")
@@ -82,5 +82,60 @@ import NookApp
     var stillUnread: Bool?;store.playback.checkUnread?(b.id) {stillUnread=$0}
     check(stillUnread == true,"reading inside island no longer discards pending desktop output")
     store.playback.clear()
+    #if DEBUG
+    try await checkArchiveTimer(root: root.appendingPathComponent("timer"), original: a, incoming: b, check: check)
+    #endif
     print("Message continuity checks use synthetic text only; no live account, no shown windows")
 }
+
+#if DEBUG
+/// Deliver synthetic reader callbacks without starting a CLI or network request. The same
+/// tick() called by the production timer schedules actual background writes to this directory.
+@MainActor private func checkArchiveTimer(root: URL, original: FeishuMessage, incoming: FeishuMessage, check: (Bool, String) -> Void) async throws {
+    let suite = "island-archive-timer-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    let connection = FeishuConnection(cliPath: root.appendingPathComponent("no-executable").path, profile: "synthetic")
+    defaults.set(try JSONEncoder().encode(connection), forKey: "connection")
+    defaults.set(try JSONEncoder().encode(DanmuOptions(enabled: false)), forKey: "danmu")
+    defaults.set(true, forKey: "unifiedConversationsV1")
+    defaults.set(Date.distantFuture.timeIntervalSince1970, forKey: "mutedUntil")
+    let settings = defaults.persistentDomain(forName: suite)! as NSDictionary
+    let store = FeishuStore(defaults: defaults, live: true, headlessRenderer: true)
+    let reader = store.archiveCheckReader   // Never call start() in this test.
+    let key = String(repeating: "c", count: 64)
+    let archive = MessageArchive(root: root, key: key)
+    let now = Date()
+    let checkpoint = now.addingTimeInterval(-30)
+    let originalState = MessageArchiveSnapshot(accountKey: key, startedAt: now.addingTimeInterval(-3600),
+        messages: [original], pending: [original.id], checkpoints: [original.chatID: checkpoint], lastCleanup: now)
+    try archive.save(originalState)
+    let initial = try Data(contentsOf: archive.file)
+    func restart() throws -> MessageArchiveSnapshot { try MessageArchive(root: root, key: key).load(days: 7, now: now) }
+    func until(_ predicate: () throws -> Bool, tick: Date? = nil) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            if let tick { store.tick(now: tick) }
+            if try predicate() { return true }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        } while ContinuousClock.now < deadline
+        return false
+    }
+
+    reader.onRestore?(archive, try restart(), now, 7)
+    check(try await until { try Data(contentsOf: archive.file) != initial }, "restore writes the initial complete snapshot through the background writer")
+    let baseline = try Data(contentsOf: archive.file)
+    let next = now.addingTimeInterval(1)
+    reader.onCheckpoint?(original.chatID, next)
+    check(try await until({ try restart().checkpoints[original.chatID] == next }, tick: now.addingTimeInterval(10)), "timer persists the synthetic reader checkpoint")
+    check(try Data(contentsOf: archive.file) == baseline, "checkpoint-only timer flush preserves every byte of the body file")
+    reader.onMessage?(incoming)
+    check(try await until({ try restart().messages.contains(incoming) }, tick: now.addingTimeInterval(20)), "a received message triggers a full durable save on the next eligible tick")
+    let beforePlayback = try Data(contentsOf: archive.file)
+    store.playback.onFinished?(original.id)
+    check(try await until({ try restart().pending.isEmpty }, tick: now.addingTimeInterval(30)), "playback completion persists independently of new messages")
+    let final = try restart()
+    check(try Data(contentsOf: archive.file) != beforePlayback && final.messages.contains(original) && final.messages.contains(incoming) &&
+          final.checkpoints[original.chatID] == next && final.pending.isEmpty, "restart preserves both messages, latest progress and drained pending queue")
+    check(settings.isEqual(defaults.persistentDomain(forName: suite)) && !reader.enabled, "synthetic timer checks preserve preferences and never start the account reader")
+}
+#endif

@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>一切在岛 · build119 实测</title>
+<style>
+  /* ========== 设计变量 ========== */
+  :root {
+    --fs: 20px;
+    --measure: 36em;
+    --paper: #f8f6f1;
+    --ink: #1f1d1a;
+    --ink-2: #4a4640;
+    --muted: #8a847a;
+    --rule: #e4dfd5;
+    --wash: #f0ece4;
+    --accent: #b4462b;          /* 朱砂 */
+    --accent-wash: rgba(180, 70, 43, .08);
+    --hl: rgba(240, 190, 70, .38);
+    --up: #2f7d4f;
+    --down: #b4462b;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    --serif: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "STSong", "SimSun", Georgia, serif;
+    --kai: "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #181715;
+      --ink: #ebe6dc;
+      --ink-2: #c4beb3;
+      --muted: #8e887e;
+      --rule: #34312c;
+      --wash: #22201d;
+      --accent: #e48a6c;
+      --accent-wash: rgba(228, 138, 108, .1);
+      --hl: rgba(240, 190, 70, .22);
+      --up: #74c493;
+      --down: #e48a6c;
+    }
+  }
+
+  /* ========== 基础 ========== */
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 72px; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 var(--fs)/1.82 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    font-kerning: normal;
+    text-autospace: ideograph-alpha ideograph-numeric;   /* 中西文自动留空（Safari/Firefox） */
+    text-spacing-trim: normal;                           /* 标点挤压（Chrome） */
+    hanging-punctuation: allow-end;
+    line-break: strict;
+  }
+  ::selection { background: var(--accent-wash); color: var(--ink); }
+
+  /* ========== 顶栏：进度 + 标题（滚过大标题才出现）+ 工具 ========== */
+  .bar {
+    position: fixed; inset: 0 0 auto 0; z-index: 20;
+    height: 52px; display: flex; align-items: center; gap: 6px;
+    padding: 0 16px 0 24px;
+    background: color-mix(in srgb, var(--paper) 86%, transparent);
+    -webkit-backdrop-filter: saturate(1.4) blur(14px);
+    backdrop-filter: saturate(1.4) blur(14px);
+    font: 500 14px/1 var(--sans);
+    color: var(--muted);
+    transition: box-shadow .2s;
+  }
+  .bar.scrolled { box-shadow: 0 1px 0 var(--rule); }
+  .bar .progress { position: absolute; left: 0; bottom: -1px; height: 2px; width: 0; background: var(--accent); }
+  .bar .name {
+    flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    color: var(--ink-2); opacity: 0; transform: translateY(4px); transition: opacity .25s, transform .25s;
+  }
+  .bar.scrolled .name { opacity: 1; transform: none; }
+  .bar button {
+    font: inherit; color: var(--ink-2); background: transparent; border: 0; border-radius: 8px;
+    height: 32px; min-width: 32px; padding: 0 9px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .bar button:hover { background: var(--wash); color: var(--ink); }
+  .bar .sz-s { font-size: 13px; }
+  .bar .sz-l { font-size: 17px; }
+  .bar .toc-btn { display: none; gap: 6px; }
+
+  /* 窄屏目录面板 */
+  .toc-panel {
+    position: fixed; z-index: 19; top: 52px; right: 12px; width: min(320px, calc(100vw - 24px));
+    max-height: 70vh; overflow: auto; padding: 10px 6px;
+    background: var(--paper); border: 1px solid var(--rule); border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(0,0,0,.12);
+    display: none;
+  }
+  .toc-panel.open { display: block; }
+
+  /* 宽屏侧边目录 */
+  .toc-side {
+    position: fixed; top: 120px; left: max(24px, calc(50% - var(--measure) / 2 - 270px));
+    width: 220px; display: none;
+  }
+  .toc a {
+    display: block; padding: 6px 12px; border-radius: 6px;
+    font: 400 14px/1.5 var(--sans); color: var(--muted); text-decoration: none;
+  }
+  .toc a:hover { color: var(--ink); background: var(--wash); }
+  .toc a.active { color: var(--accent); }
+  .toc-side a { border-left: 2px solid transparent; border-radius: 0; padding-left: 14px; }
+  .toc-side a.active { border-left-color: var(--accent); background: none; }
+
+  .has-toc.wide .toc-side { display: block; }
+  .has-toc:not(.wide) .bar .toc-btn { display: inline-flex; }
+
+  /* ========== 正文版心 ========== */
+  main { max-width: var(--measure); margin: 0 auto; padding: 104px 28px 120px; }
+
+  /* 文首 */
+  .kicker { font: 600 .7em/1.4 var(--sans); letter-spacing: .12em; color: var(--accent); margin: 0 0 .9em; }
+  h1 {
+    font: 700 2.05em/1.3 var(--serif); letter-spacing: .01em; margin: 0 0 .55em;
+    text-wrap: pretty;
+  }
+  .lead { font-size: 1.12em; line-height: 1.75; color: var(--ink); margin: 0 0 1.2em; text-wrap: pretty; }
+  .meta {
+    font: 400 .72em/1.6 var(--sans); color: var(--muted);
+    padding: 1em 0 0; margin: 0 0 3.2em; border-top: 1px solid var(--rule);
+    display: flex; flex-wrap: wrap; gap: .3em 1.4em;
+  }
+
+  /* 标题：自动编号 */
+  main { counter-reset: sec; }
+  h2 {
+    counter-increment: sec;
+    font: 700 1.38em/1.4 var(--serif); letter-spacing: .01em;
+    margin: 2.8em 0 .8em; text-wrap: pretty;
+  }
+  h2::before {
+    content: counter(sec, decimal-leading-zero);
+    display: block; margin-bottom: .35em;
+    font: 600 .5em/1 var(--sans); letter-spacing: .14em; color: var(--accent);
+  }
+  .no-num h2::before, h2.no-num::before { content: none; }
+  h3 { font: 650 1.02em/1.5 var(--sans); margin: 2em 0 .5em; }
+
+  p { margin: 0 0 1.05em; text-align: justify; text-justify: inter-character; }
+  ul, ol { margin: 0 0 1.1em; padding-left: 1.3em; }
+  li { margin: .3em 0; padding-left: .2em; }
+  li::marker { color: var(--muted); }
+  strong { font-weight: 650; }
+  em { font-style: normal; font-family: var(--kai); }
+  mark { background: linear-gradient(transparent 58%, var(--hl) 58%); color: inherit; padding: 0 .05em; }
+  a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 50%, transparent); text-decoration-thickness: 1px; text-underline-offset: .22em; }
+  a:hover { color: var(--accent); text-decoration-color: currentColor; }
+  hr { border: 0; height: 1px; background: var(--rule); margin: 3em 0; }
+
+  /* 关键数字：一行排开，不做卡片 */
+  .stats {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5em, 1fr)); gap: 0 1.6em;
+    margin: 1.6em 0 2em; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--rule);
+  }
+  .stat { padding: .9em 0; }
+  .stat b { display: block; font: 700 1.7em/1.15 var(--serif); font-variant-numeric: lining-nums tabular-nums; letter-spacing: -.01em; }
+  .stat span { display: block; font: 400 .72em/1.5 var(--sans); color: var(--muted); margin-top: .3em; }
+  .stat em { font: 500 1em/1 var(--sans); margin-left: .4em; }
+  .stat .up { color: var(--up); }
+  .stat .down { color: var(--down); }
+
+  /* 原话：楷体 */
+  blockquote {
+    position: relative; margin: 1.6em 0; padding: 0 0 0 1.4em;
+    font-family: var(--kai); font-size: 1.04em; line-height: 1.85; color: var(--ink-2);
+  }
+  blockquote::before {
+    content: ""; position: absolute; left: 0; top: .35em; bottom: .35em; width: 2px; background: var(--accent); opacity: .55;
+  }
+  blockquote p { text-align: left; margin-bottom: .4em; }
+  blockquote cite { display: block; font: 400 .7em/1.5 var(--sans); color: var(--muted); margin-top: .5em; }
+
+  /* 表格：书籍三线表 */
+  .table { overflow-x: auto; margin: 1.6em 0 2em; -webkit-overflow-scrolling: touch; }
+  table {
+    border-collapse: collapse; min-width: 100%;
+    font: 400 max(18px, .88em)/1.6 var(--sans); font-variant-numeric: tabular-nums;
+    border-top: 1.5px solid var(--ink); border-bottom: 1.5px solid var(--ink);
+  }
+  caption { caption-side: top; text-align: left; font: 600 .82em/1.5 var(--sans); color: var(--ink-2); padding-bottom: .6em; }
+  th, td { text-align: left; vertical-align: top; padding: .62em .9em; white-space: nowrap; }
+  th:first-child, td:first-child { padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  thead th { font-weight: 600; font-size: .86em; color: var(--muted); border-bottom: 1px solid var(--ink); padding-top: .75em; }
+  tbody tr + tr td { border-top: 1px solid var(--rule); }
+  tbody tr:hover td { background: var(--wash); }
+  td.wrap, th.wrap { white-space: normal; min-width: 13em; }
+  td.num, th.num { text-align: right; }
+  td .up { color: var(--up); } td .down { color: var(--down); }
+
+  /* 次要信息 / 技术细节 */
+  details.more { margin: 1.4em 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+  details.more summary { cursor: pointer; padding: .7em 0; font: 500 .82em/1.5 var(--sans); color: var(--ink-2); list-style: none; }
+  details.more summary::-webkit-details-marker { display: none; }
+  details.more summary::before { content: "+"; display: inline-block; width: 1.2em; color: var(--accent); }
+  details.more[open] summary::before { content: "−"; }
+  details.more > :not(summary) { font-size: .9em; }
+
+  code { font: .84em/1.5 var(--mono); background: var(--wash); padding: .12em .38em; border-radius: 4px; }
+  pre { background: var(--wash); padding: 1em 1.2em; border-radius: 8px; overflow-x: auto; font-size: .78em; line-height: 1.6; }
+  pre code { background: none; padding: 0; }
+
+  .note, footer { font: 400 .76em/1.75 var(--sans); color: var(--muted); }
+  footer { margin-top: 4em; padding-top: 1.2em; border-top: 1px solid var(--rule); }
+  footer p { text-align: left; margin: 0 0 .5em; }
+
+  /* ========== 窄屏 ========== */
+  @media (max-width: 600px) {
+    main { padding: 84px 20px 88px; }
+    .bar { padding: 0 8px 0 18px; }
+    h1 { font-size: 1.7em; }
+    p { text-align: left; }
+  }
+
+  /* ========== 打印 ========== */
+  @media print {
+    .bar, .toc-panel, .toc-side { display: none !important; }
+    body { background: #fff; color: #000; font-size: 11.5pt; }
+    main { max-width: none; padding: 0; }
+    th, td { white-space: normal; }
+    h2 { break-after: avoid; }
+    details.more { display: block; }
+  }
+</style>
+</head>
+<body>
+<div class="bar" id="bar">
+  <span class="name">一切在岛 · build119 实测</span>
+  <button type="button" class="toc-btn" id="tocBtn" aria-label="目录" aria-expanded="false">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg>
+  </button>
+  <button type="button" class="sz-s" data-step="-1" aria-label="缩小字号">A</button>
+  <button type="button" class="sz-l" data-step="1" aria-label="放大字号">A</button>
+  <div class="progress" id="progress"></div>
+</div>
+<nav class="toc toc-panel" id="tocPanel" aria-label="目录"></nav>
+<nav class="toc toc-side" id="tocSide" aria-label="目录"></nav>
+
+<main>
+<p class="kicker">版本实测</p>
+<h1>万条历史，保存进度约快 48 倍</h1>
+<p class="lead">在同一台 Mac 上，只有接收进度变化时，build119 把万条合成历史的一次本机保存从 <mark>114.4 毫秒降到 2.4 毫秒</mark>。首次安装继续用全量包，已有版本可以只下载改动。</p>
+<div class="meta"><span>2026 年 12 月 2 日</span><span>macOS · Apple 芯片</span><span>0.12.25 · build119 开发候选</span></div>
+<h2>每次只变一个进度，实际写盘省多少</h2>
+<div class="table"><table><thead><tr><th>历史条数</th><th>旧版保存</th><th>新版保存</th><th>提速</th></tr></thead><tbody>
+<tr><td>100</td><td>3.24 ms</td><td>2.11 ms</td><td>1.5 倍</td></tr>
+<tr><td>1,000</td><td>14.26 ms</td><td>2.93 ms</td><td>4.9 倍</td></tr>
+<tr><td>10,000</td><td>114.42 ms</td><td>2.40 ms</td><td>47.8 倍</td></tr>
+</tbody></table></div>
+<p>万条历史时，旧版每次写入约 4.46 MB，新版只写 6.24 KB，写入字节数约为原来的 1/716。同一组测试中，95% 的保存分别在 249.7 和 6.4 毫秒内完成。变更消息正文、已读或待播状态时仍执行完整保存；日常保存由后台串行处理。</p>
+<p>测试直接编译 build118 的原始保存代码和 build119 的实际保存代码。每档有 105 个合成会话，先预热两次，再交替测新旧各 24 次。表中为中位数，包含编码、文件原子替换和设置权限。字节数取实际写出的文件大小；未要求硬盘强制刷盘。这次没有采集真实聊天，也没有测飞书发出消息到桌面亮起的时间。</p>
+<h2>旧消息、待播提醒和设置怎么保留</h2>
+<p>原来的账号历史文件继续使用。首次加载按原保留天数恢复消息、阅读状态、提醒时间和待播项目。以后只有“各会话读到哪里”发生变化时，单独保存一份小文件。新文件与完整历史同时核对账号和版本，进度文件缺失、损坏或属于旧版本时，从最近一次完整存档补查。提醒、外观和登录设置继续沿用。</p>
+<p id="storage-verification">已用合成旧存档核对迁移、重启、会话隔离、关闭保留、旧进度错配、写入失败再重试，以及不重写消息文件。通过正常定时保存入口另做 7 项检查。客户端收到进度变化时只写小文件；收到新消息、待播状态变动时保存完整历史。重开后原记录、待播状态及合成设置均按预期保留。</p>
+<h2>升级要下载多少</h2>
+<p id="delta-results">build119 的完整安装包是 <strong>48.41 MB</strong>。公开正式版 build115 对应的签名差分包为 <strong>955,846 字节</strong>，下载量约为完整包的 1/51，每台少下载约 47.46 MB。本机 build118 登录修补版另做了离线对照，补丁为 779,326 字节，约为完整包的 1/62。正式更新源给 build115 提供差分，其余版本可使用全包。</p>
+<p id="release-check">更新源保留签名全包。发布准备工具默认选最近的正式 Mac 构建作为差分来源，核对旧包签名，为新版生成更新源。用户手里的版本没有匹配差分或应用补丁失败时，可使用完整包。已在本地用现有正式签名账户生成并验证 build119 更新源、完整包和 build115 差分。两个旧版分别应用补丁后，146 个普通文件和 9 个链接逐项匹配候选，应用深度签名验证通过。新旧三个连接组件逐字节相同。篡改差分、草稿附件不一致的失败路径使用临时测试密钥和模拟发布验证。</p>
+<h2>复测与适用范围</h2>
+<p>从协作仓库的 <code>apps/island</code> 目录执行 <code>bash scripts/check-message-archive.sh --benchmark</code>，可用自己的 Mac 重做写盘对照。执行 <code>python3 Tests/release-delta-test.py</code> 可用合成应用验证更新流程。需要项目已有的 Swift 和 Sparkle 构建工具。</p>
+<p id="checks">生产候选编译及深度签名核对通过，14 项安装包检查与 531 项离屏产品检查通过。105 个合成会话的接收回归通过，覆盖私聊与群聊、免打扰、分页失败重试、未读及去重。另用实际 Sparkle 工具在合成包上演练签名、还原及异常处理。候选包沿用本机已有的登录修补。正式下载仍为 build115。</p>
+<footer><p>容量按十进制 KB、MB 计。测试均以同一批数据比较，个人机器、负载与消息长度会影响数字。代码及复现入口见 <a href="../apps/island/README.md">项目使用说明</a>。</p></footer></main>
+
+<script>
+(function () {
+  var root = document.documentElement, KEY = 'reading-fs', MIN = 16, MAX = 28;
+
+  /* 字号 */
+  function setFs(px) {
+    px = Math.max(MIN, Math.min(MAX, px));
+    root.style.setProperty('--fs', px + 'px');
+    try { localStorage.setItem(KEY, px); } catch (e) {}
+  }
+  try { var s = parseInt(localStorage.getItem(KEY), 10); if (s) setFs(s); } catch (e) {}
+  document.querySelectorAll('[data-step]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var cur = parseFloat(getComputedStyle(root).getPropertyValue('--fs')) || 20;
+      setFs(cur + 2 * Number(b.dataset.step));
+    });
+  });
+
+  /* 目录：从 h2 自动生成，≥3 节才显示 */
+  var hs = Array.prototype.slice.call(document.querySelectorAll('main h2'));
+  var side = document.getElementById('tocSide'), panel = document.getElementById('tocPanel'), btn = document.getElementById('tocBtn');
+  if (hs.length >= 3) {
+    document.body.classList.add('has-toc');
+    hs.forEach(function (h, i) {
+      if (!h.id) h.id = 's' + (i + 1);
+      [side, panel].forEach(function (nav) {
+        var a = document.createElement('a'); a.href = '#' + h.id; a.textContent = h.textContent; nav.appendChild(a);
+      });
+    });
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var open = panel.classList.toggle('open'); btn.setAttribute('aria-expanded', open);
+    });
+    panel.addEventListener('click', function (e) { if (e.target.tagName === 'A') panel.classList.remove('open'); });
+    document.addEventListener('click', function (e) { if (!panel.contains(e.target)) panel.classList.remove('open'); });
+  } else { side.remove(); panel.remove(); btn.remove(); }
+
+  /* 滚动：进度条、顶栏标题、当前章节 */
+  var bar = document.getElementById('bar'), prog = document.getElementById('progress'), h1 = document.querySelector('main h1');
+  var links = document.querySelectorAll('.toc a');
+  function onScroll() {
+    var y = window.scrollY, max = root.scrollHeight - innerHeight;
+    prog.style.width = (max > 0 ? Math.min(100, y / max * 100) : 0) + '%';
+    bar.classList.toggle('scrolled', h1 ? h1.getBoundingClientRect().bottom < 52 : y > 40);
+    var cur = '';
+    hs.forEach(function (h) { if (h.getBoundingClientRect().top < 120) cur = h.id; });
+    links.forEach(function (a) { a.classList.toggle('active', a.getAttribute('href') === '#' + cur); });
+  }
+  addEventListener('scroll', onScroll, { passive: true });
+  /* 两侧留白够放目录才显示侧边目录，字号放大也不会压住正文 */
+  var mainEl = document.querySelector('main');
+  function onResize() { document.body.classList.toggle('wide', (innerWidth - mainEl.offsetWidth) / 2 >= 270); onScroll(); }
+  addEventListener('resize', onResize);
+  document.querySelectorAll('[data-step]').forEach(function (b) { b.addEventListener('click', onResize); });
+  onResize();
+})();
+</script>
+</body>
+</html>

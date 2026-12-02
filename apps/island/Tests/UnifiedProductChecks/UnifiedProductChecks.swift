@@ -57,7 +57,7 @@ import SwiftUI
             print("PASS \(count) authorization checks; synthetic data only")
             return
         }
-        try runMessageContinuityChecks(check: check)
+        try await runMessageContinuityChecks(check: check)
         if CommandLine.arguments.contains("--message-continuity-only") { print("PASS \(count) message continuity checks"); return }
         try await runPlatformSettingsLayoutChecks(check: check)
         if CommandLine.arguments.contains("--platform-settings-only") { print("PASS \(count) platform settings checks; isolated data, no live accounts"); return }

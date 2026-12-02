@@ -56,6 +56,9 @@ public final class FeishuStore: ObservableObject {
     private var archive: MessageArchive?
     private var archiveSnapshot: MessageArchiveSnapshot?
     private var pendingDesktop = Set<String>()
+    private let historyWriter = DispatchQueue(label: "island.feishu.history-writer", qos: .utility)
+    private var activeSave: UUID?
+    private var progressDirty = false
     private var historyDirty = false
     private var lastHistorySave = Date.distantPast
     private var activities: NookLiveActivities?
@@ -91,7 +94,8 @@ public final class FeishuStore: ObservableObject {
         retention = defaults.data(forKey: "messageRetention").flatMap { try? JSONDecoder().decode(MessageRetention.self, from: $0) }.flatMap { $0.valid ? $0 : nil } ?? .init()
         wireReader()
         playback.onFinished = { [weak self] id in
-            self?.pendingDesktop.remove(id); self?.historyDirty = true
+            guard let self, self.pendingDesktop.remove(id) != nil else { return }
+            self.historyDirty = true
         }
         playback.onOpenConversation = { [weak self] id in
             guard let self, let message = self.messages.first(where: { $0.id == id }) else { return }
@@ -118,6 +122,8 @@ public final class FeishuStore: ObservableObject {
     }
 
     #if DEBUG
+    /// Exercise the real store callbacks with a synthetic archive and a stopped reader.
+    var archiveCheckReader: AccountReader { reader }
     func startSyntheticReader(_ input: AccountReader) {
         precondition(!live, "Synthetic checks must never replace a live account")
         reader.stop(); reader = input; wireReader(); reader.start()
@@ -128,19 +134,39 @@ public final class FeishuStore: ObservableObject {
             let namespace = connection.localAccount?.appID ?? connection.profile
             reader.retentionDays = retention.days
             reader.archiveFactory = { openID in MessageArchive(root: MessageArchive.root, key: CompanyConnection.conversationStorageKey(userID: namespace, openID: openID)) }
-            reader.onRestore = { [weak self] archive, snapshot in
+            reader.onRestore = { [weak self] archive, restored, now, loadedDays in
                 guard let self else { return }
+                var snapshot = restored
+                if self.retention.days != loadedDays {
+                    if self.retention.days == 0 {
+                        snapshot = MessageArchiveSnapshot(accountKey: archive.key, startedAt: now)
+                    } else {
+                        snapshot.prune(days: self.retention.days, now: now)
+                    }
+                }
+                snapshot.lastCleanup = now
                 let sameSession = self.archive?.key == archive.key && self.retention.days == 0
-                self.archive = archive; self.archiveSnapshot = snapshot
+                self.archive = archive
+                var metadata = snapshot
+                metadata.messages = []; metadata.pending = []
+                self.archiveSnapshot = metadata
                 if !sameSession {
                     self.messages = snapshot.messages.sorted { $0.created > $1.created }
                     self.pendingDesktop = snapshot.pending
                 }
                 self.historyDirty = true; self.historyError = nil
                 self.restoreDesktopQueue()
+                // Only a still-current account can schedule cleanup. Its pruned
+                // history is saved once; the separate pass handles other accounts.
+                self.lastHistorySave = .distantPast
+                self.saveHistory()
+                self.expireOtherArchives(now: now)
             }
             reader.onCheckpoint = { [weak self] chat, date in
-                self?.archiveSnapshot?.checkpoints[chat] = date; self?.historyDirty = true
+                guard let self, self.retention.days > 0, self.archiveSnapshot != nil,
+                      date > (self.archiveSnapshot?.checkpoints[chat] ?? .distantPast) else { return }
+                self.archiveSnapshot?.checkpoints[chat] = date
+                self.progressDirty = true
             }
             reader.onArchiveError = { [weak self] in self?.historyError = "本机历史暂时无法读取，原文件已保留；新消息仍会接收。" }
         }
@@ -167,7 +193,8 @@ public final class FeishuStore: ObservableObject {
         guard value.valid, rulesConfigurationReadable else { return false }
         if value == connection { return true }
         FeishuImagePreview.shared.close()
-        saveHistory(force: true); archive = nil; archiveSnapshot = nil; pendingDesktop.removeAll()
+        guard saveHistory(force: true) else { return false }
+        archive = nil; archiveSnapshot = nil; pendingDesktop.removeAll()
         reader.stop(); enabled = false; defaults.set(false,forKey:"enabled")
         playback.resetAccount(); messages.removeAll(); pendingAlert?.cancel(); pendingAlert = nil; pendingCount = 0; activities?.end("messages")
         closeReader(); readingAccepted = 0; readingPages.removeAll()
@@ -433,9 +460,11 @@ public final class FeishuStore: ObservableObject {
         guard live, enabled, rulesConfigurationReadable else { return }
         guard canResumeSavedConnection else { reader.stop(); status = "请先连接飞书，已有提醒规则已保留。"; return }
         if let conflict = receiveConflict {
-            saveHistory(force: true); archive = nil; archiveSnapshot = nil; pendingDesktop.removeAll()
-        reader.stop(); enabled = false; defaults.set(false,forKey:"enabled"); playback.clear(); status = conflict; actionError = conflict
-        } else { reader.start() }
+            if saveHistory(force: true) {
+                archive = nil; archiveSnapshot = nil; pendingDesktop.removeAll()
+            }
+            reader.stop(); enabled = false; defaults.set(false,forKey:"enabled"); playback.clear(); status = conflict; actionError = conflict
+        } else if !reader.enabled, saveHistory(force: true) { reader.start() }
     }
     public func toggleReceiving() {
         guard rulesConfigurationReadable else { actionError = "原消息规则无法读取，已保留设置并暂停接收。"; return }
@@ -470,7 +499,8 @@ public final class FeishuStore: ObservableObject {
         closeReader()
     }
     public func reconnect() {
-        saveHistory(force: true); reader.stop(); playback.clear()
+        guard saveHistory(force: true) else { return }
+        reader.stop(); playback.clear()
         startReaderIfAllowed()
     }
     public func remindLater(_ id: String, now: Date = Date()) {
@@ -479,10 +509,10 @@ public final class FeishuStore: ObservableObject {
         messages[i].viewed = true; historyDirty = true
     }
     public func tick(now: Date = Date()) {
-        if retention.days > 0, let last = archiveSnapshot?.lastCleanup, last < retention.cleanupSlot(now: now) {
-            pruneHistory(now: now)
-        }
+        let needsCleanup = retention.days > 0 && archiveSnapshot.map { $0.lastCleanup < retention.cleanupSlot(now: now) } == true
+        if needsCleanup { pruneHistory(now: now) }
         saveHistory(now: now)
+        if needsCleanup { expireOtherArchives(now: now) }
         restoreDesktopQueue()
 
         if let until = mutedUntil, until <= now {
@@ -498,7 +528,9 @@ public final class FeishuStore: ObservableObject {
         guard value.valid, value != retention else { return }
         retention = value; defaults.set(try? JSONEncoder().encode(value), forKey: "messageRetention")
         reader.retentionDays = value.days
-        pruneHistory(now: Date()); saveHistory(force: true); bumpSettingsRevision()
+        let now = Date()
+        pruneHistory(now: now); saveHistory(force: true); expireOtherArchives(now: now)
+        bumpSettingsRevision()
     }
     private func pruneHistory(now: Date) {
         guard var snapshot = archiveSnapshot else { return }
@@ -510,14 +542,26 @@ public final class FeishuStore: ObservableObject {
             readingQueue = readingQueue.filter { id in messages.contains { $0.id == id } }
             if let readingID, !messages.contains(where: { $0.id == readingID }) { closeReader() }
         } else { snapshot.lastCleanup = now }
+        snapshot.messages = []; snapshot.pending = []
+        if retention.days == 0 { snapshot.checkpoints = [:]; snapshot.startedAt = now }
         archiveSnapshot = snapshot; historyDirty = true
-        if live, let archive {
-            do { try MessageArchive.expireAll(root: archive.file.deletingLastPathComponent(), days: retention.days, now: now) }
-            catch { historyError = "部分过期历史暂时未能清理，将在下次启动重试。" }
+    }
+    private func expireOtherArchives(now: Date) {
+        guard live, let archive else { return }
+        let days = retention.days
+        historyWriter.async { [weak self] in
+            do {
+                try MessageArchive.expireAll(root: archive.file.deletingLastPathComponent(), days: days, now: now, excluding: archive.key)
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.archive === archive else { return }
+                    self.historyError = "部分过期历史暂时未能清理，将在下次启动重试。"
+                }
+            }
         }
     }
     private func restoreDesktopQueue() {
-        guard enabled, danmu.enabled, !isMuted, !playback.suspended else { return }
+        guard enabled, danmu.enabled, !isMuted, !playback.suspended, !pendingDesktop.isEmpty else { return }
         for message in messages.reversed() where pendingDesktop.contains(message.id) {
             guard message.isImportant(followed: followed, rules: rules, custom: customRules), !customRules.blocks(message) else {
                 pendingDesktop.remove(message.id); historyDirty = true; continue
@@ -525,15 +569,57 @@ public final class FeishuStore: ObservableObject {
             _ = playback.enqueue(message)
         }
     }
-    private func saveHistory(force: Bool = false, now: Date = Date()) {
-        guard live, historyDirty, force || now.timeIntervalSince(lastHistorySave) >= 5,
-              let archive, var snapshot = archiveSnapshot else { return }
-        snapshot.messages = retention.days > 0 ? messages : []
-        snapshot.pending = retention.days > 0 ? pendingDesktop : []
-        if retention.days == 0 { snapshot.checkpoints = [:]; snapshot.startedAt = now }
-        do {
-            try archive.save(snapshot); archiveSnapshot = snapshot; historyDirty = false; lastHistorySave = now; historyError = nil
-        } catch { historyError = "消息暂时未能保存到这台 Mac，请检查可用空间。" }
+    @discardableResult
+    private func saveHistory(force: Bool = false, now: Date = Date()) -> Bool {
+        guard live else { return true }
+        // A previous account may have queued retention cleanup without a dirty
+        // snapshot. Drain it before any account switch, reconnect or quit.
+        if force { historyWriter.sync {} }
+        guard let archive, var snapshot = archiveSnapshot else { return true }
+        // A synchronous flush at logout/quit follows any in-flight write. A complete
+        // snapshot in this case also recovers a failure awaiting its main-thread reply.
+        if activeSave != nil {
+            guard force else { return true }
+            historyDirty = true
+        }
+        guard historyDirty || progressDirty else { return true }
+        guard force || now.timeIntervalSince(lastHistorySave) >= 5 else { return true }
+        let full = historyDirty
+        if full {
+            snapshot.messages = retention.days > 0 ? messages : []
+            snapshot.pending = retention.days > 0 ? pendingDesktop : []
+            if retention.days == 0 { snapshot.checkpoints = [:]; snapshot.startedAt = now }
+        }
+        let value = snapshot, ticket = UUID()
+        activeSave = ticket
+        historyDirty = false; progressDirty = false; lastHistorySave = now
+        let write: @Sendable () -> Bool = {
+            do {
+                if full { try archive.save(value) }
+                else { try archive.saveCheckpoints(value.checkpoints) }
+                return true
+            } catch { return false }
+        }
+        if force {
+            let success = historyWriter.sync(execute: write)
+            finishSave(ticket, full: full, success: success)
+            return success
+        }
+        historyWriter.async { [weak self] in
+            let success = write()
+            DispatchQueue.main.async { [weak self] in self?.finishSave(ticket, full: full, success: success) }
+        }
+        return true
+    }
+    private func finishSave(_ ticket: UUID, full: Bool, success: Bool) {
+        guard activeSave == ticket else { return }
+        activeSave = nil
+        if success { historyError = nil }
+        else {
+            if full { historyDirty = true }
+            progressDirty = true
+            historyError = "消息暂时未能保存到这台 Mac，稍后将重试。请检查可用空间。"
+        }
     }
     public func open(_ message: FeishuMessage) {
         guard let url = message.chatURL else { actionError = "缺少有效会话地址"; return }
