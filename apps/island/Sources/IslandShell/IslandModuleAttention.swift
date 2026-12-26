@@ -14,6 +14,7 @@ final class IslandModuleAttention: ObservableObject {
     private let workspace: WorkspaceStore
     private var subscriptions = Set<AnyCancellable>()
     private var acknowledged: [String: Set<String>] = [:]
+    private var pendingRefresh: Task<Void, Never>?
 
     init(agents: AgentStore? = nil, todos: TodoStore? = nil, feishu: FeishuStore? = nil) {
         self.agents = agents ?? .shared; self.todos = todos; self.workspace = .shared
@@ -27,11 +28,20 @@ final class IslandModuleAttention: ObservableObject {
         let publishers = [agents.objectWillChange, workspace.objectWillChange] + (todos.map { [$0.objectWillChange] } ?? []) + (feishu.map { [$0.objectWillChange] } ?? [])
         for publisher in publishers {
             publisher.sink { [weak self] _ in
-                // objectWillChange arrives before the new value is committed.
-                Task { @MainActor [weak self] in self?.refresh() }
+                self?.scheduleRefresh()
             }.store(in: &subscriptions)
         }
         refresh()
+    }
+
+    private func scheduleRefresh() {
+        guard pendingRefresh == nil else { return }
+        pendingRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self else { return }
+            self.pendingRefresh = nil
+            self.refresh()
+        }
     }
 
     func refresh() {

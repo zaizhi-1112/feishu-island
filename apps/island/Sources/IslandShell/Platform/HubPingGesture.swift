@@ -8,6 +8,9 @@ import AppKit
     var deadZone: CGFloat { diameter * 75 / 320 }
     @Published private(set) var selection: Int?
     @Published private(set) var shortcutHeld: Bool
+    /// When the layered prompt menu is open, suppress outward rim-swipe launches so
+    /// moving from the center trigger into the menu cannot open a web sector by mistake.
+    var suppressSwipe = false
     private(set) var finished = false
     private var origin: CGPoint
     private var moved = false
@@ -48,7 +51,7 @@ import AppKit
         if selection != highlighted { selection = highlighted }
         // A tapped shortcut leaves the wheel open. Crossing its rim deliberately
         // activates a direction; simply hovering over an entry only highlights it.
-        if !shortcutHeld, swipeArmed, moved, radius >= diameter / 2 + 6, let direction {
+        if !shortcutHeld, !suppressSwipe, swipeArmed, moved, radius >= diameter / 2 + 6, let direction {
             return finish(.open(direction))
         }
         return nil
@@ -58,7 +61,7 @@ import AppKit
         guard !finished, shortcutHeld, point.x.isFinite, point.y.isFinite else { return nil }
         _ = move(to: point, mouseButtonDown: mouseButtonDown)
         shortcutHeld = false
-        guard !mouseButtonDown, moved, enteredWheel else { return nil }
+        guard !mouseButtonDown, !suppressSwipe, moved, enteredWheel else { return nil }
         if let direction = pick(point, outside: true) { return finish(.open(direction)) }
         if leftCenter { return finish(.cancel) }
         return nil

@@ -95,6 +95,22 @@ struct UnifiedAgentSettings:View {
                 }
                 Text("隐藏工具仍按这里的规则提醒；不使用的工具不读取任务状态。").font(.caption).foregroundStyle(.secondary)
             }
+            IslandSettingsCard("Token 用量与额度") {
+                HStack(spacing: 10) {
+                    Button { AgentUsageDashboardWindowController.shared.open(tab: .overview, appState: IslandModuleNavigation.shared.appState) } label: {
+                        Label("查看额度看板", systemImage: "chart.bar")
+                    }.buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("agent.usage.openDashboard")
+                    Button { AgentUsageDashboardWindowController.shared.open(tab: .achievements, appState: IslandModuleNavigation.shared.appState) } label: {
+                        Label("成就墙", systemImage: "medal")
+                    }
+                    Button { AgentUsageDashboardWindowController.shared.open(tab: .poster, appState: IslandModuleNavigation.shared.appState) } label: {
+                        Label("分享海报", systemImage: "photo")
+                    }
+                    Spacer()
+                }
+                Text("本地汇总 TokenAtlas、Vibe Usage、CodexBar 及 CLI 日志，只读统计数字，不读取对话正文。").font(.caption).foregroundStyle(.secondary)
+            }
             IslandSettingsCard("轻提醒预览") {
                 Picker("情境",selection:$demo) {Text("需要确认").tag("attention");Text("任务完成").tag("complete");Text("正在工作").tag("start");Text("额度不足").tag("low")}.pickerStyle(.segmented)
                 HStack {AgentIdentityIcon(id:store.primary.id,size:28);if demo=="low" {AgentStatusLight(color:.orange,pulse:true);Text("额度不足 · 示例18%")} else {AgentCompletionStatus(notice:AgentCompletionNotice(profileID:store.primary.id,name:store.primary.name,count:1,stillWorking:demo=="start",attention:demo=="attention" ? "input":demo=="start" ? "running":nil),motion:true)}}.padding(20).frame(maxWidth:.infinity).background(.quaternary.opacity(0.4),in:Capsule()).id(demo+String(replay))

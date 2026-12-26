@@ -25,6 +25,8 @@ final class FlyingText: NSView {
     static let motionHeaderHeight: CGFloat = 40
     var motionY: CGFloat = 0
     var motionPanel: PassThroughWindow?
+    var lastScrollFraction: CGFloat = -1
+    var lastPanelOrigin: NSPoint?
     var motionMessage: DanmuMessage?
     var motionPages: [String] = []
     var motionScreenWidth: CGFloat = 0
@@ -50,6 +52,16 @@ final class FlyingText: NSView {
     override func mouseExited(with event: NSEvent) { resumeMotion() }
     func resumeMotion() { clickedPause = false; pointerInside = false; imageHovered = false; syncMotionActions() }
     func syncMotionActions() { openButton.isHidden = !motionPaused || motionOpen == nil; needsDisplay = true }
+    func teardownMotion() {
+        motionOpen = nil; motionDismiss = nil
+        if let tracking { removeTrackingArea(tracking); self.tracking = nil }
+        removeFromSuperview()
+        if let panel = motionPanel {
+            panel.contentView = nil
+            panel.orderOut(nil)
+            panel.close()
+        }
+    }
     @objc func openMotionConversation() { motionOpen?() }
     @objc func dismissMotion() { motionDismiss?() }
     func configureMotionActions() {
@@ -145,7 +157,7 @@ final class Overlay: NSObject {
     var hiddenRules: [String] = []
     var laneCount = 4
     var motionRowHeight: CGFloat = 0
-    var paused = false
+    var paused = false { didSet { if paused { stopTimer() } else { ensureTimerIfNeeded() } } }
     var skinForeground: NSColor?
     var skinBackground: NSColor?
     var skinBorder: NSColor?
@@ -175,14 +187,30 @@ final class Overlay: NSObject {
         self.showsWindow = showsWindow; self.frameOverride = frame
         super.init()
         rebuild()
-        if showsWindow { timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(timer!, forMode: .common) }
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.rebuild() }
     }
-    deinit { timer?.invalidate(); if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }; controlsWindow?.close(); flying.forEach { $0.motionPanel?.close() }; window?.close() }
+    deinit {
+        stopTimer()
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        controlsWindow?.contentView = nil; controlsWindow?.close()
+        flying.forEach { $0.teardownMotion() }
+        window?.contentView = nil; window?.close()
+    }
+    private func ensureTimerIfNeeded() {
+        guard showsWindow, timer == nil, !paused, (!flying.isEmpty || !queue.isEmpty || checking != nil) else { return }
+        last = ProcessInfo.processInfo.systemUptime
+        let next = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
+        timer = next
+        RunLoop.main.add(next, forMode: .common)
+    }
+    private func stopTimer() { timer?.invalidate(); timer = nil }
+    private func stopTimerIfIdle() {
+        if showsWindow && flying.isEmpty && queue.isEmpty && checking == nil { stopTimer() }
+    }
     func rebuild() {
-        controlsWindow?.close(); controlsWindow = nil; pagingButtons.removeAll()
-        window?.close(); flying.forEach { $0.motionPanel?.close() }; flying.removeAll()
+        controlsWindow?.contentView = nil; controlsWindow?.close(); controlsWindow = nil; pagingButtons.removeAll()
+        flying.forEach { $0.teardownMotion() }; flying.removeAll()
+        window?.contentView = nil; window?.close()
         let frame = frameOverride ?? NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         window = PassThroughWindow(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isOpaque = false; window.backgroundColor = .clear
@@ -201,21 +229,24 @@ final class Overlay: NSObject {
         var message = DanmuMessage(text: clean, receivedAt: receivedAt ?? Date(), demo: demo, gray: gray, createdAt: createdAt)
         message.messageID = messageID; queue.append(message)
         queue[queue.count - 1].sourceMessage = sourceMessage
+        ensureTimerIfNeeded()
         onChange?()
     }
-    func clear() { queue.removeAll(); checking = nil; verified = nil; overflow = 0; flying.forEach { $0.motionPanel?.close(); $0.removeFromSuperview() }; flying.removeAll(); controlsWindow?.orderOut(nil); onChange?() }
+    func clear() { queue.removeAll(); checking = nil; verified = nil; overflow = 0; flying.forEach { $0.teardownMotion() }; flying.removeAll(); controlsWindow?.orderOut(nil); stopTimerIfIdle(); onChange?() }
     func retainMessages(_ ids: Set<String>) {
         queue.removeAll { $0.messageID.map { !ids.contains($0) } ?? false }
-        for view in flying where view.motionMessage?.messageID.map({ !ids.contains($0) }) == true { view.motionPanel?.close() }
+        for view in flying where view.motionMessage?.messageID.map({ !ids.contains($0) }) == true { view.teardownMotion() }
         flying.removeAll { $0.motionMessage?.messageID.map({ !ids.contains($0) }) == true }
         checking = nil; verified = nil
+        stopTimerIfIdle()
     }
-    func cancelVerification() { checking = nil; verified = nil; retryAt = 0 }
+    func cancelVerification() { checking = nil; verified = nil; retryAt = 0; stopTimerIfIdle() }
     func dismissMotion(_ view: FlyingText) {
         guard flying.contains(where: { $0 === view }) else { return }
         flying.removeAll { $0 === view }
-        view.motionPanel?.close(); view.removeFromSuperview()
+        view.teardownMotion()
         if let id = view.motionMessage?.messageID { onFinished?(id) }
+        stopTimerIfIdle()
         onChange?()
     }
     private var currentCard: FlyingText? { flying.first { $0.card } }
@@ -239,7 +270,7 @@ final class Overlay: NSObject {
     @objc func dismissCard() {
         guard let card = currentCard else { return }
         card.removeFromSuperview(); flying.removeAll { $0 === card }
-        controlsWindow?.orderOut(nil); onChange?()
+        controlsWindow?.orderOut(nil); stopTimerIfIdle(); onChange?()
     }
     private func syncCardControls() {
         guard let card = currentCard else { controlsWindow?.orderOut(nil); return }
@@ -285,7 +316,7 @@ final class Overlay: NSObject {
     func tick(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let dt = max(0, min(now - last, 0.1)); last = now
         guard !paused else { return }
-        if multilineMotion { tickMotion(now: now, dt: dt); return }
+        if multilineMotion { tickMotion(now: now, dt: dt); stopTimerIfIdle(); return }
         let scale = window.backingScaleFactor
         for view in flying {
             if view.card {
@@ -309,7 +340,7 @@ final class Overlay: NSObject {
         flying.removeAll { if ($0.card && $0.pageIndex >= $0.pages.count) || (!$0.card && $0.frame.maxX < 0) { $0.removeFromSuperview(); return true }; return false }
         if currentCard == nil { controlsWindow?.orderOut(nil) }
         guard !flying.contains(where: { $0.card }) else { return }
-        guard !queue.isEmpty else { return }
+        guard !queue.isEmpty else { stopTimerIfIdle(); return }
         let long = allowsCards && (queue[0].text.count > 80 || queue[0].text.contains("\n") || preferStatic)
         if long && !flying.isEmpty { return }
         if let id = queue[0].messageID, let verifyUnread, verified != queue[0].identity {

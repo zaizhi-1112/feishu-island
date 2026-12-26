@@ -3,7 +3,9 @@ import SwiftUI
 @MainActor struct HubShortcutSettings: View {
     @ObservedObject var workspace: WorkspaceStore
     @ObservedObject var launcher: UnifiedPlatformStore
+    @ObservedObject var promptStore: PromptCatalogStore = .shared
     @State private var editing: HubPingDestination?
+    @State private var showingPrompts = false
     @State private var search = ""
     @State private var group = "全部"
     @State private var target: Int?
@@ -20,10 +22,12 @@ import SwiftUI
             HStack {
                 HubShortcutRecorder(store: launcher)
                 Spacer()
-                Button("试开轮盘") { HubPingLauncher.shared.show() }.buttonStyle(IslandButtonStyle())
-                    .help("滑出目标方向的外圈打开，也可直接点击。按住快捷键时，选好方向后松开即可打开。")
+                Button("管理提示词库") { showingPrompts = true }.buttonStyle(IslandButtonStyle()).fixedSize()
+                    .accessibilityIdentifier("platform.promptCatalog.open")
+                Button("试开轮盘") { HubPingLauncher.shared.show() }.buttonStyle(IslandButtonStyle()).fixedSize()
+                    .help("滑出目标方向的外圈打开；悬停或点击中心「提示词」展开分类列表，选中即复制。")
             }
-            Text("把右边的入口拖到左边；拖动左边两行可交换位置。")
+            Text("右侧拖入左侧替换，左侧互拖换位；行末下拉可切为提示词库（保留原网址）。")
                 .font(.system(size: 13)).foregroundStyle(.secondary)
             HStack(alignment: .top, spacing: 18) {
                 VStack(spacing: 6) {
@@ -80,38 +84,96 @@ import SwiftUI
             }.textFieldStyle(.roundedBorder)
             Toggle("打开入口时播放信号音效", isOn: Binding(get:{launcher.preferences.soundEnabled},set:{ _ = launcher.setSound($0) }))
             if !launcher.error.isEmpty { Text(launcher.error).font(.system(size: 12)).foregroundStyle(.orange) }
+            if !promptStore.error.isEmpty { Text(promptStore.error).font(.system(size: 12)).foregroundStyle(.orange) }
         }.accessibilityIdentifier("platform.shortcutBoard")
         .sheet(item: $editing) { destination in
             HubShortcutEditor(store: launcher, index: destination.id, destination: destination)
         }
+        .sheet(isPresented: $showingPrompts) {
+            ScrollView {
+                PromptCatalogSettingsView(store: promptStore, showCloseButton: true)
+                    .padding(22)
+            }
+            .frame(width: 780, height: 660)
+        }
+    }
+    private func slotLabel(_ destination: HubPingDestination) -> (title: String, isPrompt: Bool) {
+        switch promptStore.slotMode(for: destination.id) {
+        case .web:
+            return (destination.title, false)
+        case .promptLibrary(let categoryID):
+            if let categoryID, let category = promptStore.category(id: categoryID) {
+                return (category.name, true)
+            }
+            return ("提示词库", true)
+        }
     }
     private func slot(_ destination: HubPingDestination) -> some View {
-        HStack(spacing: 8) {
+        let info = slotLabel(destination)
+        return HStack(spacing: 8) {
             Text(Self.directions[destination.id]).font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
             Button { editing = destination } label: {
-                if let image = HubShortcutIcon.image(destination.iconPNG) {
+                if info.isPrompt {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 24, height: 24)
+                } else if let image = HubShortcutIcon.image(destination.iconPNG) {
                     Image(nsImage: image).resizable().scaledToFit().frame(width: 24, height: 24)
                 } else { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
-            }.buttonStyle(.plain).help("编辑名称、网址与图标")
+            }.buttonStyle(.plain).help(info.isPrompt ? "原网页入口仍已保留，点击可编辑" : "编辑名称、网址与图标")
                 .accessibilityLabel("编辑" + Self.directions[destination.id] + "入口与图标")
-            Text(destination.title).font(.system(size: 13, weight: .medium)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Text(info.title).font(.system(size: 13, weight: .medium)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            if info.isPrompt {
+                Text("词")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+            }
             Menu {
+                Button("设为网页入口（\(destination.title)）") { _ = promptStore.setSlotMode(destination.id, .web) }
+                Menu("设为提示词库") {
+                    Button("全部分类（悬停展开）") { _ = promptStore.setSlotMode(destination.id, .promptLibrary(categoryID: nil)) }
+                    if !promptStore.categories.isEmpty { Divider() }
+                    ForEach(promptStore.categories) { category in
+                        Button(category.name) { _ = promptStore.setSlotMode(destination.id, .promptLibrary(categoryID: category.id)) }
+                    }
+                }
+                Button("管理提示词库…") { showingPrompts = true }
+                Divider()
                 Button("编辑入口与图标…") { editing = destination }
                 Divider()
-                ForEach(choices) { choice in Button(choice.title) { _ = launcher.setSlot(destination.id, choice.shortcut) } }
+                ForEach(choices) { choice in
+                    Button(choice.title) {
+                        _ = promptStore.setSlotMode(destination.id, .web)
+                        _ = launcher.setSlot(destination.id, choice.shortcut)
+                    }
+                }
                 Divider()
-                Button("使用这个方向的默认入口") { _ = launcher.setSlot(destination.id, .init()) }
-                Button("留空") { _ = launcher.setSlot(destination.id, .init(source:.empty)) }
+                Button("使用这个方向的默认入口") {
+                    _ = promptStore.setSlotMode(destination.id, .web)
+                    _ = launcher.setSlot(destination.id, .init())
+                }
+                Button("留空") {
+                    _ = promptStore.setSlotMode(destination.id, .web)
+                    _ = launcher.setSlot(destination.id, .init(source:.empty))
+                }
             } label: { Image(systemName:"chevron.down") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 18)
-                .accessibilityLabel("更换" + Self.directions[destination.id] + "的入口")
+                .accessibilityLabel("更换" + Self.directions[destination.id] + "的入口或切换为提示词库")
         }.padding(.horizontal, 10).frame(height: 40)
             .background(target == destination.id ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(target == destination.id ? Color.accentColor : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 8)).draggable("slot:\(destination.id)")
             .dropDestination(for: String.self) { values, _ in
                 guard values.count == 1, let value = values.first else { return false }
-                if value.hasPrefix("slot:"), let source = Int(value.dropFirst(5)) { return launcher.swapSlots(source, destination.id) }
+                if value.hasPrefix("slot:"), let source = Int(value.dropFirst(5)) {
+                    let swapped = launcher.swapSlots(source, destination.id)
+                    if swapped { _ = promptStore.swapSlotModes(source, destination.id) }
+                    return swapped
+                }
                 guard let choice = choices.first(where: { $0.id == value }) else { return false }
+                _ = promptStore.setSlotMode(destination.id, .web)
                 return launcher.setSlot(destination.id, choice.shortcut)
             } isTargeted: { active in target = active ? destination.id : nil }
     }

@@ -17,7 +17,7 @@ private final class IslandSettingsPanel: NSWindow {
     }
 }
 
-/// Native settings, adapted from 佑哥 0.9.2. One owner, one window, five destinations.
+/// Native settings, adapted from 佑哥 0.9.2. One owner, one window, sidebar destinations.
 @MainActor final class UnifiedSettingsWindow: NSObject, NSWindowDelegate {
     static let shared = UnifiedSettingsWindow()
     let model = UnifiedSettingsModel()
@@ -55,20 +55,21 @@ private final class IslandSettingsPanel: NSWindow {
 }
 
 enum UnifiedSettingsSection: String, CaseIterable, Identifiable {
-    case messages, agents, todos, platform, rest, appearance
+    case messages, agents, todos, platform, prompts, rest, appearance
     var id:String { rawValue }
-    var title:String { switch self { case .messages:"飞书消息"; case .agents:"Agent状态"; case .todos:"待办"; case .platform:"中台"; case .rest:"休息提醒"; case .appearance:"外观与交互" } }
-    var symbol:String { switch self { case .messages:"paperplane"; case .agents:"sparkles"; case .todos:"checklist"; case .platform:"square.grid.2x2"; case .rest:"cup.and.saucer"; case .appearance:"paintbrush.pointed" } }
+    var title:String { switch self { case .messages:"飞书消息"; case .agents:"Agent状态"; case .todos:"待办"; case .platform:"中台"; case .prompts:"提示词库"; case .rest:"休息提醒"; case .appearance:"外观与交互" } }
+    var symbol:String { switch self { case .messages:"paperplane"; case .agents:"sparkles"; case .todos:"checklist"; case .platform:"square.grid.2x2"; case .prompts:"text.bubble"; case .rest:"cup.and.saucer"; case .appearance:"paintbrush.pointed" } }
     var subtitle:String { switch self {
     case .messages:"接收关心的消息，用喜欢的方式提醒。"
     case .agents:"关注正在运行的 Agent，按需查看状态与额度。"
     case .todos:"管理待办，回看已完成的记录。完成记录长期保存在本机。"
     case .platform:"把常用入口放进信号轮盘，抬手打开。"
+    case .prompts:"分层分类与提示词，轮盘内一键复制。"
     case .rest:"到时间，提醒自己起身活动一下。"
     case .appearance:"主题、悬浮交互与显示屏。"
     } }
     static func resolve(_ value:String) -> Self {
-        switch value { case "feishu","account","rules":.messages; case "agent","status":.agents; case "todo","reminders":.todos; case "hub","middle":.platform; case "screens","rest-reminders":.rest; case "skins","skin","general","display","interaction":.appearance; default:Self(rawValue:value) ?? .messages }
+        switch value { case "feishu","account","rules":.messages; case "agent","status":.agents; case "todo","reminders":.todos; case "hub","middle":.platform; case "prompt","prompts","prompt-catalog":.prompts; case "screens","rest-reminders":.rest; case "skins","skin","general","display","interaction":.appearance; default:Self(rawValue:value) ?? .messages }
     }
 }
 @MainActor final class UnifiedSettingsModel: ObservableObject {
@@ -156,6 +157,7 @@ private struct UnifiedSettingsLayout:View {
         case .agents: UnifiedAgentSettings(store:agents)
         case .todos: UnifiedTodoSettings(store:.shared)
         case .platform: UnifiedPlatformSettings(workspace:.shared)
+        case .prompts: PromptCatalogSettingsView(store:.shared)
         case .rest: UnifiedRestSettings(store:.shared)
         case .appearance:
             Picker("外观设置", selection: $appearancePage) {
@@ -175,11 +177,11 @@ private struct UnifiedSettingsLayout:View {
     }
 }
 enum IslandBrandAssets {
-    static var appIcon: NSImage {
+    static let appIcon: NSImage = {
         if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"), let image = NSImage(contentsOf: url) { return image }
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/AppIcon.png")
         return NSImage(contentsOf: source) ?? NSImage(systemSymbolName: "capsule", accessibilityDescription: nil)!
-    }
+    }()
 }
 struct IslandSettingsCard<Content:View>:View {
     let title:String

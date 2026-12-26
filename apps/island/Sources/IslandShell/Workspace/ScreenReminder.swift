@@ -373,8 +373,47 @@ final class ScreenReminderVideoView: NSView {
     override func layout() { super.layout(); videoLayer.frame=bounds }
 }
 enum ScreenReminderSession {
-    static var isLocked: Bool {
-        guard let session=CGSessionCopyCurrentDictionary() as? [String:Any] else { return true }
+    private static let lock = NSLock()
+    private static var cachedLocked: Bool?
+    private static func readSystemLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
         return session["CGSSessionScreenIsLocked"] as? Bool == true
+    }
+    private static let installObserversOnce: Void = {
+        let distributed = DistributedNotificationCenter.default()
+        distributed.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: nil) { _ in
+            lock.lock(); cachedLocked = true; lock.unlock()
+        }
+        distributed.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: nil) { _ in
+            lock.lock(); cachedLocked = false; lock.unlock()
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        let refresh: @Sendable (Notification) -> Void = { _ in
+            let current = readSystemLocked()
+            lock.lock(); cachedLocked = current; lock.unlock()
+        }
+        workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil, using: refresh)
+        workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: nil, using: refresh)
+        workspace.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: nil, using: refresh)
+    }()
+    static var isLocked: Bool {
+        _ = installObserversOnce
+        lock.lock()
+        if let cachedLocked {
+            lock.unlock()
+            return cachedLocked
+        }
+        lock.unlock()
+        let current = readSystemLocked()
+        lock.lock()
+        let resolved: Bool
+        if let updated = cachedLocked {
+            resolved = updated
+        } else {
+            cachedLocked = current
+            resolved = current
+        }
+        lock.unlock()
+        return resolved
     }
 }

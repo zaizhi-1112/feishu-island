@@ -78,8 +78,17 @@ struct FeishuView: View {
 
     @ViewBuilder private var errorBanner: some View {
         if let error = store.actionError {
-            Text(error).islandFont(size: 11).foregroundStyle(theme.warning)
-                .onTapGesture { store.actionError = nil }
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.circle").islandFont(size: 10)
+                Text(error).islandFont(size: 11).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button { store.actionError = nil } label: {
+                    Image(systemName: "xmark").islandFont(size: 9, weight: .semibold).frame(width: 18, height: 18)
+                }.buttonStyle(.plain).accessibilityLabel("关闭提示").help("关闭提示")
+            }
+            .foregroundStyle(theme.warning)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(theme.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
         }
     }
 
@@ -124,6 +133,11 @@ struct FeishuView: View {
             Text(presentation.detail)
                 .islandFont(size: 10).foregroundStyle(theme.tertiaryLabel)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            if presentation.symbol == "exclamationmark.circle" || !store.enabled {
+                Button("打开飞书设置") { UnifiedSettingsWindow.shared.open(section: .messages) }
+                    .buttonStyle(IslandButtonStyle(prominent: true))
+                    .accessibilityIdentifier("feishu.openSettings")
+            }
             errorBanner
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).padding(16)

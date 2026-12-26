@@ -107,7 +107,7 @@ import SwiftUI
         do {_=try CustomAgentReader.read(profile);check(false,"oversized state rejected")} catch {check(true,"oversized state rejected")}
         let link=root.appendingPathComponent("linked.json");try FileManager.default.createSymbolicLink(at:link,withDestinationURL:path)
         do {_=try CustomAgentReader.read(.init(id:"link",name:"Link",kind:"file",dataPath:link.path));check(false,"symlink rejected")} catch {check(true,"symlink rejected")}
-        check(UnifiedSettingsSection.allCases.map(\.title)==["飞书消息","Agent状态","待办","中台","休息提醒","外观与交互"],"six native settings modules in priority order")
+        check(UnifiedSettingsSection.allCases.map(\.title)==["飞书消息","Agent状态","待办","中台","提示词库","休息提醒","外观与交互"],"seven native settings modules in priority order")
         let host=IslandHost.configuration()
         check(host.defaultModule==IslandHost.feishuID,"launch into messages")
         let appState=AppState()

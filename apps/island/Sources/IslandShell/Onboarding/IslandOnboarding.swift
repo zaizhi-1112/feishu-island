@@ -364,7 +364,7 @@ struct IslandOnboardingView: View {
 private struct GuideCompanion: View {
     let reduceMotion: Bool
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 12, paused: reduceMotion)) { context in
             let wave = reduceMotion ? 0 : sin(context.date.timeIntervalSinceReferenceDate * 2.4)
             Image(nsImage: IslandBrandAssets.appIcon).resizable().scaledToFit().frame(width: 43, height: 43)
                 .rotationEffect(.degrees(wave * 4)).offset(y: wave * 3)

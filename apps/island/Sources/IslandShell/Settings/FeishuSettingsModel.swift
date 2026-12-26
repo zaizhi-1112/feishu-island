@@ -29,6 +29,9 @@ struct FeishuSettingsConnectionState: Equatable {
         if reason.contains("缺少所选用途") || reason.contains("缺少消息") {
             return .init(kind: .permission, title: "授权不完整 · 无法接收消息", detail: "请完成消息读取授权，已有提醒规则会保留。")
         }
+        if reason.contains("公司登录已过期") {
+            return .init(kind: .authorization, title: "公司登录需要更新", detail: "请重新打开公司登录页。登录后会检查原有的飞书授权。")
+        }
         if ["未授权", "授权已过期", "授权已失效", "尚未通过验证", "先完成本机CLI登录"].contains(where: reason.contains) {
             return .init(kind: .authorization, title: "账号授权需要更新", detail: "请重新授权飞书，完成后继续使用已有提醒设置。")
         }

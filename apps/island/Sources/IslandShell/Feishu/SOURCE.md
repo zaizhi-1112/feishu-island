@@ -13,6 +13,6 @@ https://open.feishu.cn/document/uAjLw4CM/uYjL24iN/applink-protocol/supported-pro
 
 参数区分同时核对官方 CLI 的 [AppLink 说明](https://github.com/larksuite/cli/blob/main/skills/lark-im/SKILL.md)，2026-10-29。
 
-交接包未授予公开再分发许可；本次仅为用户个人项目融合，未发布源码或应用到公共平台。
+本项目自有代码与文档已按根目录 `LICENSE`（MIT）公开，适用范围与第三方声明见 `docs/来源与许可.md` 与 `NOTICE.md`。
 
 2026-10-29：消息列表 GET 使用 `card_msg_content_type=user_card_content`，读取原始 Card 1.0 / 2.0 正文，避免降级为升级客户端提示。官方依据：https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/list 。消息保留见 MessageArchive.swift；默认 7 天，按验证后的 openID 与应用命名空间分文件。正文不进入日志或远端。

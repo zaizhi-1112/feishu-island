@@ -5,8 +5,7 @@ enum ClaudeDesktopReader {
     static func snapshot(now: Double, quotaRoot: URL = AgentHookFiles.root) -> AgentSnapshot {
         var snapshot = AgentSnapshot(sessions: AgentStatusConnection.sessions(provider: "claude", now: now), source: "Claude Code本机状态与额度", detail: "等待 Claude Code 更新额度；新回复后自动同步。")
         let url = quotaRoot.appendingPathComponent("claude-quota.json")
-        if let bytes = try? Data(contentsOf: url), bytes.count <= 8192,
-           let record = try? JSONDecoder().decode(ClaudeQuotaRecord.self, from: bytes),
+        if let record = cachedQuotaRecord(at: url),
            record.quotas.count <= 2,
            AgentSnapshot(quotas: record.quotas).validationError == nil {
             snapshot.quotas = record.quotas
@@ -15,16 +14,12 @@ enum ClaudeDesktopReader {
                 : "上次 Claude Code 额度；等待客户端新回复后更新。"
         }
         let desktop = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/plan-usage-history.json")
-        if let bytes = try? Data(contentsOf: desktop), bytes.count < 4194304,
-           let value = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-           let samples = value["samples"] as? [[String: Any]],
-           let latest = samples.max(by: { ($0["t"] as? Double ?? 0) < ($1["t"] as? Double ?? 0) }),
-           let stamp = latest["t"] as? Double, stamp.isFinite, stamp / 1000 <= now + 60,
-           stamp / 1000 > (snapshot.quotas.map(\.updatedAt).max() ?? 0),
-           let usage = latest["u"] as? [String: Double] {
+        if let latest = cachedDesktopSample(at: desktop),
+           latest.stamp / 1000 <= now + 60,
+           latest.stamp / 1000 > (snapshot.quotas.map(\.updatedAt).max() ?? 0) {
             let quotas = [("fh", "5小时额度"), ("sd", "周额度")].compactMap { key, label -> AgentQuota? in
-                guard let used = usage[key], used.isFinite, (0...100).contains(used) else { return nil }
-                return AgentQuota(id: key, label: label, remainingPercent: 100-used, resetsAt: nil, updatedAt: stamp / 1000)
+                guard let used = latest.usage[key], used.isFinite, (0...100).contains(used) else { return nil }
+                return AgentQuota(id: key, label: label, remainingPercent: 100-used, resetsAt: nil, updatedAt: latest.stamp / 1000)
             }
             if !quotas.isEmpty {
                 snapshot.quotas = quotas
@@ -50,9 +45,63 @@ enum ClaudeDesktopReader {
         return snapshot
     }
 
+    private struct CachedFile<T> {
+        let modified: Date?
+        let size: Int
+        let value: T?
+    }
     private static let cacheLock = NSLock()
+    private static var quotaFileCache: [String: CachedFile<ClaudeQuotaRecord>] = [:]
+    private static var desktopSampleCache: [String: CachedFile<(stamp: Double, usage: [String: Double])>] = [:]
     private static var lastRead: Double = 0
     private static var lastQuotas: [AgentQuota] = []
+    private static func fileSignature(at url: URL) -> (modified: Date?, size: Int)? {
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]),
+              values.isRegularFile == true, let size = values.fileSize else { return nil }
+        return (values.contentModificationDate, size)
+    }
+    private static func cachedQuotaRecord(at url: URL) -> ClaudeQuotaRecord? {
+        guard let sig = fileSignature(at: url), sig.size <= 8192 else {
+            cacheLock.lock(); quotaFileCache.removeValue(forKey: url.path); cacheLock.unlock()
+            return nil
+        }
+        cacheLock.lock()
+        if let hit = quotaFileCache[url.path], hit.modified == sig.modified, hit.size == sig.size {
+            cacheLock.unlock()
+            return hit.value
+        }
+        cacheLock.unlock()
+        let decoded = (try? Data(contentsOf: url)).flatMap { $0.count <= 8192 ? try? JSONDecoder().decode(ClaudeQuotaRecord.self, from: $0) : nil }
+        cacheLock.lock()
+        quotaFileCache[url.path] = CachedFile(modified: sig.modified, size: sig.size, value: decoded)
+        cacheLock.unlock()
+        return decoded
+    }
+    private static func cachedDesktopSample(at url: URL) -> (stamp: Double, usage: [String: Double])? {
+        guard let sig = fileSignature(at: url), sig.size < 4194304 else {
+            cacheLock.lock(); desktopSampleCache.removeValue(forKey: url.path); cacheLock.unlock()
+            return nil
+        }
+        cacheLock.lock()
+        if let hit = desktopSampleCache[url.path], hit.modified == sig.modified, hit.size == sig.size {
+            cacheLock.unlock()
+            return hit.value
+        }
+        cacheLock.unlock()
+        var parsed: (stamp: Double, usage: [String: Double])?
+        if let bytes = try? Data(contentsOf: url), bytes.count < 4194304,
+           let value = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+           let samples = value["samples"] as? [[String: Any]],
+           let latest = samples.max(by: { ($0["t"] as? Double ?? 0) < ($1["t"] as? Double ?? 0) }),
+           let stamp = latest["t"] as? Double, stamp.isFinite,
+           let usage = latest["u"] as? [String: Double] {
+            parsed = (stamp, usage)
+        }
+        cacheLock.lock()
+        desktopSampleCache[url.path] = CachedFile(modified: sig.modified, size: sig.size, value: parsed)
+        cacheLock.unlock()
+        return parsed
+    }
     private static func cachedDesktopQuotas(now: Double) -> [AgentQuota] {
         cacheLock.lock(); defer { cacheLock.unlock() }
         if now >= lastRead, now - lastRead < 60 { return lastQuotas.filter { ($0.resetsAt ?? 0) > now } }
