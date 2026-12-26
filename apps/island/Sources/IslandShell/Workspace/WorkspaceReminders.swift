@@ -94,9 +94,11 @@ extension WorkspaceStore {
     func dismissAllScreenReminders() { if integrationEnabled { ScreenReminderPresenter.shared.dismissAll() } }
     func tickReminders(now: Date = Date()) {
         guard !IslandOnboardingPolicy.isNewUser else { return }
-        tickRest(now:now,away:remindersAreLocked() || restSleeping)
-        if remindersAreLocked() || restSleeping { return }
-        tickFeishuSchedules(now:now)
+        let locked = remindersAreLocked()
+        let away = locked || restSleeping
+        tickRest(now: now, away: away)
+        if away { return }
+        tickFeishuSchedules(now: now, locked: locked)
         let due=disk.items.filter { $0.archivedAt == nil && $0.state != "done" && !$0.reminded && ($0.due.map{$0 <= now} ?? false) }
         let scheduled=screenSchedules.filter { $0.enabled && $0.fireAt <= now }
         guard !due.isEmpty || !scheduled.isEmpty else { return }

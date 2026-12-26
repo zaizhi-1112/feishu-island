@@ -237,11 +237,12 @@ struct FeishuScheduleClient {
             state.feishuSchedule!.events[index].consumed=Array(Set(state.feishuSchedule!.events[index].consumed+dates))
         }) else{throw WorkError.message(error)}
     }
-    func tickFeishuSchedules(now: Date) {
+    func tickFeishuSchedules(now: Date, locked: Bool? = nil) {
         if now < scheduleNow || (disk.feishuSchedule?.events.contains { $0.active && $0.end > scheduleNow && $0.end <= now } ?? false) {
             scheduleNow = now
         }
-        guard let snapshot=disk.feishuSchedule,snapshot.enabled,!remindersAreLocked(),!restSleeping else{return}
+        let isLocked = locked ?? remindersAreLocked()
+        guard let snapshot=disk.feishuSchedule,snapshot.enabled,!isLocked,!restSleeping else{return}
         if integrationEnabled {
             guard let verified=calendarVerifiedAt,now.timeIntervalSince(verified)<180,
                   scheduleAccountMatches else{return}

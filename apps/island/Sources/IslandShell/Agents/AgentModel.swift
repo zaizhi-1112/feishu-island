@@ -82,7 +82,7 @@ enum AgentTimestamp {
     static func isValid(_ value: Double) -> Bool { value.isFinite && (0...253_402_300_799).contains(value) }
 }
 
-public struct AgentSnapshot: Codable, Sendable {
+public struct AgentSnapshot: Codable, Equatable, Sendable {
     public var sessions: [AgentSession] = []
     public var quotas: [AgentQuota] = []
     public var metrics: [AgentMetric] = []

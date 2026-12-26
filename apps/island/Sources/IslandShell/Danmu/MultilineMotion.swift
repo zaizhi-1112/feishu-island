@@ -35,14 +35,24 @@ extension Overlay {
                 var x = view.position - (view.motionPaused ? 0 : view.speed * dt)
                 if let leading { x = max(x, leading.position + leading.frame.width + 48) }
                 view.position = x
-                view.needsDisplay = true
-                view.motionPanel?.setFrameOrigin(NSPoint(x: screen.minX + (x * scale).rounded() / scale, y: screen.minY + view.motionY))
+                let origin = NSPoint(x: screen.minX + (x * scale).rounded() / scale, y: screen.minY + view.motionY)
+                if view.lastPanelOrigin != origin {
+                    view.lastPanelOrigin = origin
+                    view.motionPanel?.setFrameOrigin(origin)
+                }
+                if !view.motionPaused {
+                    let fraction = MotionTextLayout.scrollFraction(position: x, screenWidth: view.motionScreenWidth, panelWidth: view.bounds.width)
+                    if abs(fraction - view.lastScrollFraction) > 0.0005 {
+                        view.lastScrollFraction = fraction
+                        view.needsDisplay = true
+                    }
+                }
                 leading = view
             }
         }
         let expired = flying.filter { $0.position + $0.frame.width < 0 }
         for view in expired {
-            view.motionPanel?.close()
+            view.teardownMotion()
             if let id = view.motionMessage?.messageID { onFinished?(id) }
         }
         flying.removeAll { $0.position + $0.frame.width < 0 }

@@ -56,4 +56,11 @@ import AppKit
     check(failedOpen.move(to: point(4, 215)) == .open(4), "another entry remains usable after unavailable destination")
     let invalid = HubPingGesture(shortcutHeld: true)
     check(invalid.move(to: CGPoint(x: CGFloat.nan, y: 0)) == nil && invalid.releaseShortcut(at: CGPoint(x: 0, y: CGFloat.infinity)) == nil, "invalid pointer coordinates never activate")
+    let promptMenu = HubPingGesture(shortcutHeld: true)
+    promptMenu.suppressSwipe = true
+    check(promptMenu.move(to: point(2, 220)) == nil, "suppressSwipe blocks outward rim swipe while prompt menu is open")
+    check(promptMenu.releaseShortcut(at: point(2, 145)) == nil && !promptMenu.finished, "suppressSwipe blocks shortcut release without permanently finishing gesture")
+    promptMenu.suppressSwipe = false
+    promptMenu.reset(at: center)
+    check(promptMenu.move(to: point(3, 215)) == .open(3), "collapsing prompt menu cleanly re-arms wheel interaction")
 }

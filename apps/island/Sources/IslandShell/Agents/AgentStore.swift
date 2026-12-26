@@ -31,7 +31,7 @@ final class AgentStore: ObservableObject {
     private var activityPrimary = ""
     private var lastAlertDate = Date.distantPast
     private var lastAlertProfile: String?
-    private let allowsLiveReads: Bool
+    let allowsLiveReads: Bool
     private let sessionIsLocked: () -> Bool
     private var lockObservers: [NSObjectProtocol] = []
     init(defaults: UserDefaults? = nil, allowsLiveReads: Bool = true, sessionIsLocked: @escaping () -> Bool = { ScreenReminderSession.isLocked }) {
@@ -251,7 +251,9 @@ final class AgentStore: ObservableObject {
     /// All readers enter through this gate so a lock or monitoring change cannot consume an alert.
     func ingestSnapshots(_ values: [String:AgentSnapshot], now: Double) {
         guard !sessionIsLocked(), preferences.enabled else { return }
-        for (id,value) in values where preferences.isMonitoring(id) && value.validationError == nil { snapshots[id]=value }
+        for (id,value) in values where preferences.isMonitoring(id) && value.validationError == nil {
+            if snapshots[id] != value { snapshots[id] = value }
+        }
         pendingNotices.removeAll { !allowsNotice($0) }
         if let notice = completionNotice, !allowsNotice(notice) { finishNotice(notice.id) }
         for profile in preferences.profiles where preferences.isMonitoring(profile.id) && values[profile.id]?.validationError == nil && values[profile.id] != nil {

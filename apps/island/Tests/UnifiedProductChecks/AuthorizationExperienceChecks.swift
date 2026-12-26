@@ -35,6 +35,56 @@ func runAuthorizationExperienceChecks(check: (Bool, String) -> Void, renderTo: U
     check(bridged["payloadIsNull"] as? Bool == true && bridged["route"] as? String == "status", "WebKit arguments preserve null GET payload")
     let denied = try await CompanyConnection.evaluateAuthorizationObject("return {authorizationFailure:403};", arguments: [:], web: bridgeWeb)
     check(denied["authorizationFailure"] as? Int == 403, "real WebKit preserves HTTP failure status")
+    let companyHome = CompanyConnection.companyHomeURL
+    check(CompanyConnection.companyHomeRecovery(for: companyHome, alreadyRetried: false) == .reopenConnection,
+          "company sign-in landing on the homepage returns to the Feishu connection page")
+    check(CompanyConnection.companyHomeRecovery(for: companyHome, alreadyRetried: true) == .offerRetry,
+          "a repeated homepage landing offers manual recovery instead of redirecting forever")
+    check(CompanyConnection.companyHomeRecovery(for: companyHome.appendingPathComponent("login"), alreadyRetried: false) == .none,
+          "leave the company sign-in page open for the user")
+    check(CompanyConnection.companyHomeRecovery(for: URL(string: "https://unrelated.example/"), alreadyRetried: false) == .none,
+          "an unrelated homepage never triggers the company session recovery")
+    let fetchFixture = """
+    const location = {origin: fixtureOrigin, pathname: '/connect.html'};
+    const fetch = async (url, options) => {
+        if (url !== fixturePath || options.credentials !== 'same-origin' || options.redirect !== 'manual') {
+            throw new Error('Authorization request must stay on the company service');
+        }
+        if (fixtureTimeout) throw new DOMException('Synthetic timeout', 'AbortError');
+        return {
+            type: fixtureRedirect ? 'opaqueredirect' : 'basic',
+            ok: !fixtureRedirect,
+            status: fixtureRedirect ? 0 : 200,
+            json: async () => {
+                if (fixtureRedirect) throw new Error('Login redirect body must not be read');
+                return {accepted: true};
+            }
+        };
+    };
+    """
+    let authorizationRequests: [(script: String, path: String, failureKey: String, arguments: [String: Any])] = [
+        (CompanyConnection.authorizationRequestScript, "/api/auth/status", "authorizationFailure", ["route": "status", "payload": NSNull()]),
+        (CompanyConnection.accessRequestScript, "/api/auth/access", "failure", ["purpose": "receive"]),
+    ]
+    for request in authorizationRequests {
+        var arguments = request.arguments
+        arguments["fixtureOrigin"] = CompanyConnection.origin
+        arguments["fixturePath"] = request.path
+        arguments["fixtureRedirect"] = true
+        arguments["fixtureTimeout"] = false
+        let script = fetchFixture + "\n" + request.script
+        let redirect = try await CompanyConnection.evaluateAuthorizationObject(script, arguments: arguments, web: bridgeWeb)
+        check(redirect[request.failureKey] as? Int == 401, "login redirect requires sign-in for " + request.path)
+        arguments["fixtureRedirect"] = false
+        let success = try await CompanyConnection.evaluateAuthorizationObject(script, arguments: arguments, web: bridgeWeb)
+        check(success["accepted"] as? Bool == true, "signed-in response still works for " + request.path)
+        if request.path == "/api/auth/access" {
+            check(redirect["loginRedirect"] as? Bool == true, "access redirect opens the company login recovery")
+            arguments["fixtureTimeout"] = true
+            let timeout = try await CompanyConnection.evaluateAuthorizationObject(script, arguments: arguments, web: bridgeWeb)
+            check(timeout["failure"] as? Int == 408 && timeout["loginRedirect"] == nil, "slow access requests do not send the user to login")
+        }
+    }
     do {
         _ = try await CompanyConnection.evaluateAuthorizationObject("throw new Error('synthetic failure');", arguments: [:], web: bridgeWeb)
         check(false, "JavaScript failure must propagate")

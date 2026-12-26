@@ -1,3 +1,4 @@
+import NookApp
 import SwiftUI
 
 struct UnifiedRestSettings:View {
@@ -18,8 +19,16 @@ struct UnifiedRestSettings:View {
                 if custom {HStack {TextField("分钟",text:$minutes).textFieldStyle(.roundedBorder).frame(width:90);Text("分钟（5—240）");Button("应用"){guard let n=Int(minutes),(5...240).contains(n) else{inputError="请输入5到240的整数。";return};apply(n)}}}
                 if !inputError.isEmpty {Text(inputError).font(.caption).foregroundStyle(.orange)}
                 Toggle("锁屏或电脑睡眠时暂停计时",isOn:Binding(get:{store.restPlan.pauseWhenAway},set:{value in store.changeRest{$0.pauseWhenAway=value;$0.setAway(false,now:Date())}}))
-                TimelineView(.periodic(from:.now,by:1)) {context in
-                    HStack {Text(!store.restPlan.enabled ? "休息提醒已关闭":(store.restPlan.paused || store.restPlan.systemPaused ? "已暂停":"正在计时")+" · 距下次提醒\(Int(ceil(store.restPlan.remaining(at:context.date)/60)))分钟");Spacer();Button(store.restPlan.paused ? "继续计时":"暂停"){store.changeRest{$0.setPaused(!$0.paused,now:Date())}}.disabled(!store.restPlan.enabled)}.padding(.top,6)
+                if store.restPlan.enabled && !store.restPlan.paused && !store.restPlan.systemPaused {
+                    TimelineView(.periodic(from:.now,by:30)) {context in
+                        HStack {Text("正在计时 · 距下次提醒\(Int(ceil(store.restPlan.remaining(at:context.date)/60)))分钟");Spacer();Button("暂停"){store.changeRest{$0.setPaused(true,now:Date())}}}.padding(.top,6)
+                    }
+                } else {
+                    HStack {
+                        Text(!store.restPlan.enabled ? "休息提醒已关闭" : "已暂停 · 距下次提醒\(Int(ceil(store.restPlan.remaining(at:Date())/60)))分钟")
+                        Spacer()
+                        Button(store.restPlan.paused ? "继续计时":"暂停"){store.changeRest{$0.setPaused(!$0.paused,now:Date())}}.disabled(!store.restPlan.enabled)
+                    }.padding(.top,6)
                 }
             }
             IslandSettingsCard("提醒效果") {

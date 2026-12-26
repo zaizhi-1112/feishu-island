@@ -7,6 +7,9 @@ actor CodexReader {
     }
     struct Cursor {
         var offset: UInt64 = 0
+        var lastMtimeSec: Int = 0
+        var lastMtimeNsec: Int = 0
+        var hasStat = false
         var tail = Data()
         var session: AgentSession?
         var turnID: String?
@@ -41,11 +44,34 @@ actor CodexReader {
         var latest: [String: AgentSession] = [:], rootCount = 0
         for file in files {
             guard rootCount < 80 else { break }
+            var cursor = cursors[file.path] ?? Cursor()
+            var st = stat()
+            let statOK = stat(file.path, &st) == 0
+            if statOK, let origin = cursor.origin, cursor.hasStat,
+               UInt64(max(0, st.st_size)) == cursor.offset,
+               st.st_mtimespec.tv_sec == cursor.lastMtimeSec,
+               st.st_mtimespec.tv_nsec == cursor.lastMtimeNsec {
+                if !origin.isSubagent {
+                    rootCount += 1
+                    if let session = cursor.session {
+                        let old = latest[session.id]
+                        if old == nil || session.updatedAt > old!.updatedAt
+                            || (session.updatedAt == old!.updatedAt && old!.state == .completed && session.state != .completed) {
+                            latest[session.id] = session
+                        }
+                    }
+                }
+                continue
+            }
             guard let handle = try? FileHandle(forReadingFrom: file) else { continue }
             defer { try? handle.close() }
-            var cursor = cursors[file.path] ?? Cursor()
             guard let size = try? handle.seekToEnd() else { continue }
             if size < cursor.offset { cursor = Cursor() }
+            if statOK {
+                cursor.lastMtimeSec = st.st_mtimespec.tv_sec
+                cursor.lastMtimeNsec = st.st_mtimespec.tv_nsec
+                cursor.hasStat = true
+            }
             // Read the actual header even when a long rollout is initially tailed.
             // A child's copied parent history is never a user-visible completion.
             if cursor.origin == nil { cursor.origin = readOrigin(handle: handle, fallbackID: file.lastPathComponent) }

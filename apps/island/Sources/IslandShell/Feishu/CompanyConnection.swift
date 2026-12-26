@@ -59,6 +59,18 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
     static let shared=CompanyConnection()
     static let origin="https://island.example.invalid"
     static let connectURL=URL(string:origin+"/connect.html")!
+    static let companyHomeURL = URL(string: "https://hub.example.invalid/")!
+    enum CompanyHomeRecovery: Equatable { case none, reopenConnection, offerRetry }
+    static func companyHomeRecovery(for url: URL?, alreadyRetried: Bool) -> CompanyHomeRecovery {
+        guard let url, url.scheme == "https", url.host == companyHomeURL.host,
+              url.port == nil || url.port == 443, url.user == nil, url.password == nil,
+              url.path.isEmpty || url.path == "/", url.query == nil, url.fragment == nil else { return .none }
+        return alreadyRetried ? .offerRetry : .reopenConnection
+    }
+    // The broker may spend up to 15 seconds each refreshing the grant and verifying the user.
+    private static let accessTimeout: TimeInterval = 35
+    private static let pageLoadTimeout: TimeInterval = 17
+    private static let accessCompletionTimeout = accessTimeout + 5
     private static let storeID=UUID(uuidString:"0CEFF04D-8688-4341-ADBA-B069D6251F20")!
     private static func failure(_ text:String) -> AccountFailure { AccountFailure(detail:text) }
     static func allowed(_ url:URL?) -> Bool {
@@ -102,6 +114,7 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
     @MainActor private var attempts:[Purpose:UUID]=[:]
     @MainActor private var generation=0
     @MainActor private var loading=false
+    @MainActor private var retriedCompanyHome = false
     @MainActor private var reloadAfterFailure=false
     @MainActor private var retryAfter=Date.distantPast
     private let fetcher:((Purpose,@escaping(Result<Credential,Error>)->Void)->Void)?
@@ -347,10 +360,47 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
         UnifiedSettingsWindow.shared.open(section: authorizationPurpose == .calendar ? .todos : .messages)
     }
     @MainActor func reloadLoginPage() {
-        loginError = nil; authorizationPageReady = false
-        ensureWeb()
-        web?.load(URLRequest(url: Self.connectURL, cachePolicy: .reloadIgnoringLocalCacheData))
+        retriedCompanyHome = false
+        if let web { loadConnectPage(in: web) }
+        else { ensureWeb() }
     }
+    @MainActor private func loadConnectPage(in web: WKWebView) {
+        loginError = nil; authorizationPageReady = false; loading = true
+        web.load(URLRequest(url: Self.connectURL, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+    @MainActor private func requireCompanyLogin() {
+        authorizationPageReady = false; authorizationConnected = false
+        loginError = "公司登录已过期，请重新打开登录页。"
+    }
+    static let authorizationRequestScript = """
+    if (location.origin !== '\(origin)' || location.pathname !== '/connect.html') throw new Error('origin');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    try {
+      const response = await fetch('/api/auth/' + route, {method: payload ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', headers: payload ? {'Content-Type': 'application/json', 'X-Island-Auth': '1'} : {}, body: payload ? JSON.stringify(payload) : undefined, signal: controller.signal});
+      if (response.type === 'opaqueredirect') return {authorizationFailure: 401};
+      if (!response.ok) return {authorizationFailure: response.status};
+      return await response.json();
+    } finally { clearTimeout(timer); }
+    """
+    static let accessRequestScript = """
+    if (location.origin !== '\(origin)' || location.pathname !== '/connect.html') throw new Error('origin');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), \(Int(accessTimeout * 1000)));
+    try {
+      const response = await fetch('/api/auth/access', {method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', headers: {'Content-Type': 'application/json', 'X-Island-Auth': '1'}, body: JSON.stringify({purpose}), signal: controller.signal});
+      if (response.type === 'opaqueredirect') return {failure: 401, loginRedirect: true};
+      if (!response.ok) {
+        let body;
+        try { body = await response.json(); } catch { body = {}; }
+        return {failure: response.status, scopeMismatch: typeof body?.error === 'string' && body.error.startsWith('飞书返回权限与本次用途不一致')};
+      }
+      return await response.json();
+    } catch (error) {
+      if (error.name === 'AbortError') return {failure: 408};
+      throw error;
+    } finally { clearTimeout(timer); }
+    """
     @MainActor private func authorizationRequest(_ route: String, payload: [String: String]? = nil) async throws -> [String: Any] {
         if let authorizationTransport { return try await authorizationTransport(route, payload) }
         guard ["status", "start", "poll", "cancel"].contains(route), let web,
@@ -358,16 +408,7 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
             throw Self.failure("请先完成公司账号登录。")
         }
         let epoch = generation
-        let code = """
-        if (location.origin !== 'https://island.example.invalid' || location.pathname !== '/connect.html') throw new Error('origin');
-        const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 16000);
-        try {
-          const response = await fetch('/api/auth/' + route, {method: payload ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers: payload ? {'Content-Type': 'application/json', 'X-Island-Auth': '1'} : {}, body: payload ? JSON.stringify(payload) : undefined, signal: controller.signal});
-          if (!response.ok) return {authorizationFailure: response.status};
-          return await response.json();
-        } finally { clearTimeout(timer); }
-        """
-        let response = try await Self.evaluateAuthorizationObject(code, arguments: ["route": route, "payload": payload as Any? ?? NSNull()], web: web)
+        let response = try await Self.evaluateAuthorizationObject(Self.authorizationRequestScript, arguments: ["route": route, "payload": payload as Any? ?? NSNull()], web: web)
         guard epoch == generation, self.web === web, Self.allowed(web.url), web.url?.path == "/connect.html" else {
             throw Self.failure("登录状态已变化，请重新检查授权。")
         }
@@ -375,8 +416,7 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
             if route == "cancel", status == 404 { return ["cancelled": true] }
             if route == "poll", status == 404 || status == 410 { throw AuthorizationFailure.expired }
             if status == 401 {
-                authorizationPageReady = false; authorizationConnected = false
-                loginError = "公司登录已过期，请重新登录后继续。"
+                requireCompanyLogin()
                 throw AuthorizationFailure.loginRequired
             }
             if status == 403 { throw AuthorizationFailure.forbidden }
@@ -432,7 +472,9 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
         guard preparing || isEnabled(p) else { throw Self.failure("尚未启用此项公司连接。") }
         let waiter=Waiter()
         DispatchQueue.main.async { self.enqueue(p,preparing:preparing) { waiter.finish($0) } }
-        guard waiter.semaphore.wait(timeout:.now()+25) == .success else { waiter.cancel(); throw Self.failure("公司连接超时，请打开连接页检查登录。") }
+        guard waiter.semaphore.wait(timeout: .now() + Self.pageLoadTimeout + Self.accessCompletionTimeout + 3) == .success else {
+            waiter.cancel(); throw Self.failure("公司连接响应超时，请稍后重试。")
+        }
         return try waiter.value()
     }
     private final class Waiter:@unchecked Sendable {
@@ -445,8 +487,8 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
         guard web == nil, fetcher == nil, authorizationTransport == nil else { return }
         let config = WKWebViewConfiguration(); config.websiteDataStore = WKWebsiteDataStore(forIdentifier: storeIdentifier)
         let next = WKWebView(frame: .zero, configuration: config); next.navigationDelegate = self; next.uiDelegate = self
-        next.allowsBackForwardNavigationGestures = false; web = next; loading = true
-        next.load(URLRequest(url: Self.connectURL, cachePolicy: .reloadIgnoringLocalCacheData))
+        next.allowsBackForwardNavigationGestures = false; web = next; retriedCompanyHome = false
+        loadConnectPage(in: next)
     }
     @MainActor private func invalidate(_ purpose:Purpose,_ message:String) {
         lock.lock();cached[purpose]=nil;errors[purpose]=nil;lock.unlock()
@@ -464,7 +506,8 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
         guard preparing || isEnabled(p) else{completion(.failure(Self.failure("此项公司连接已停用。")));return}
         lock.lock();let hit=cached[p];lock.unlock()
         if !preparing,let hit,hit.expires > Date().addingTimeInterval(120){completion(.success(hit));return}
-        if pending[p] == nil { attempts[p]=UUID() }
+        let first = pending[p] == nil
+        if first { attempts[p]=UUID() }
         let attempt=attempts[p]!
         pending[p,default:[]].append(PendingRequest(preparing:preparing,complete:completion));ensureWeb()
         let epoch=generation
@@ -472,16 +515,22 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
             reloadAfterFailure=false;loading=true
             web?.load(URLRequest(url:Self.connectURL,cachePolicy:.reloadIgnoringLocalCacheData))
         }
-        if !loading {fetch(p)}
-        DispatchQueue.main.asyncAfter(deadline:.now()+22){[weak self] in
-            guard let self,self.generation == epoch,self.attempts[p] == attempt,self.pending[p] != nil else{return}
-            self.finish(p,.failure(Self.failure("公司登录未就绪，请打开连接页完成登录。")))
+        if !loading { fetch(p) }
+        else if first {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.pageLoadTimeout) { [weak self] in
+                guard let self, self.generation == epoch, self.attempts[p] == attempt, !self.inflight.contains(p) else { return }
+                self.finish(p, .failure(Self.failure("公司登录未就绪，请打开连接页完成登录。")))
+            }
         }
     }
     @MainActor private func fetch(_ p:Purpose) {
-        guard pending[p] != nil,!inflight.contains(p) else{return}
+        guard let attempt = attempts[p], pending[p] != nil, inflight.insert(p).inserted else { return }
+        let epoch = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.accessCompletionTimeout) { [weak self] in
+            guard let self, self.generation == epoch, self.attempts[p] == attempt else { return }
+            self.finish(p, .failure(Self.failure("公司连接响应超时，请稍后重试。")))
+        }
         if let fetcher {
-            inflight.insert(p);let epoch=generation;let attempt=attempts[p]
             fetcher(p){[weak self] result in
                 DispatchQueue.main.async {
                     guard let self,self.generation == epoch,self.attempts[p] == attempt else{return}
@@ -491,29 +540,25 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
             return
         }
         guard let web,Self.allowed(web.url),web.url?.path == "/connect.html" else {finish(p,.failure(Self.failure("公司登录已过期，请打开连接页完成登录。")));return}
-        inflight.insert(p);let epoch=generation;let attempt=attempts[p]
-        let code="""
-        if (location.origin !== 'https://island.example.invalid') throw new Error('origin');
-        const controller = new AbortController(); const timer=setTimeout(()=>controller.abort(),16000);
-        try { const r=await fetch('/api/auth/access',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json','X-Island-Auth':'1'},body:JSON.stringify({purpose}),signal:controller.signal});
-          if(!r.ok) {
-            let j; try { j=await r.json(); } catch { j={}; }
-            return {failure:r.status,scopeMismatch:typeof j.error==='string' && j.error.startsWith('飞书返回权限与本次用途不一致')};
-          } return await r.json();
-        } finally { clearTimeout(timer); }
-        """
-        web.callAsyncJavaScript(code,arguments:["purpose":p.serviceKey],in:nil,in:.page) { [weak self] result in
+        web.callAsyncJavaScript(Self.accessRequestScript,arguments:["purpose":p.serviceKey],in:nil,in:.page) { [weak self] result in
             guard let self,self.generation == epoch,self.attempts[p] == attempt,self.pending[p] != nil else{return}
             guard Self.allowed(web.url),web.url?.path == "/connect.html",self.isEnabled(p) || self.pending[p]?.contains(where:{$0.preparing}) == true else {self.finish(p,.failure(Self.failure("公司连接页面已变化，请重试。")));return}
             do {
                 let json=try result.get()
-                if let failure=(json as? [String:Any])?["failure"] as? Int {
-                    let mismatch = (json as? [String: Any])?["scopeMismatch"] as? Bool == true
-                    throw Self.failure(mismatch
-                        ? "授权服务返回了超出当前用途的权限，Mac已拒绝连接。请维护者修复服务端权限收窄，无需反复登录。"
-                        : failure == 401 ? "公司登录或飞书授权已失效，请打开连接页重新连接。"
-                        : failure == 403 ? "授权服务拒绝Mac连接（403），请维护者检查访问权限。"
-                        : "公司连接暂时不可用，请稍后重试。")
+                if let response = json as? [String: Any], let failure = response["failure"] as? Int {
+                    if response["loginRedirect"] as? Bool == true {
+                        self.requireCompanyLogin()
+                        throw Self.failure("公司登录已过期，请打开连接页完成登录。")
+                    }
+                    if response["scopeMismatch"] as? Bool == true {
+                        throw Self.failure("授权服务返回了超出当前用途的权限，Mac已拒绝连接。请维护者修复服务端权限收窄，无需反复登录。")
+                    }
+                    switch failure {
+                    case 401: throw Self.failure("公司登录或飞书授权已失效，请打开连接页重新连接。")
+                    case 403: throw Self.failure("授权服务拒绝Mac连接（403），请维护者检查访问权限。")
+                    case 408: throw Self.failure("公司连接响应超时，请稍后重试。")
+                    default: throw Self.failure("公司连接暂时不可用，请稍后重试。")
+                    }
                 }
                 let credential=try Credential.decode(json,purpose:p)
                 self.finish(p,.success(credential))
@@ -565,9 +610,25 @@ final class CompanyConnection: NSObject, ObservableObject, @unchecked Sendable {
         lock.lock();cached.removeAll();lock.unlock()
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){
+        guard webView === web else { return }
         loading=false;reloadAfterFailure=false
         authorizationPageReady=Self.allowed(webView.url) && webView.url?.path == "/connect.html"
-        if authorizationPageReady, window?.isVisible == true { Task { await refreshAuthorizationStatus() } }
+        if authorizationPageReady {
+            retriedCompanyHome = false
+            if window?.isVisible == true { Task { await refreshAuthorizationStatus() } }
+        } else {
+            // The company gateway may finish sign-in at its homepage instead of honoring the return URL.
+            switch Self.companyHomeRecovery(for: webView.url, alreadyRetried: retriedCompanyHome) {
+            case .reopenConnection:
+                retriedCompanyHome = true
+                loadConnectPage(in: webView)
+                return
+            case .offerRetry:
+                loginError = "已回到公司首页，请重新打开飞书连接页。"
+            case .none:
+                break
+            }
+        }
         for p in Array(pending.keys){fetch(p)}
     }
     private func pageFailed(){
